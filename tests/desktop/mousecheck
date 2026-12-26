@@ -1,0 +1,11 @@
+#!/bin/bash
+# Marks the cells 40;20 (magenta) and 50;25 (cyan), then reads what the terminal reports about the mouse. The
+# background turns blue if it was a click and a scroll down on magenta and a drag from magenta to cyan.
+printf '\e]11;#ffffff\a\e[2J\e[20;40H\e[48;5;201m \e[25;50H\e[48;5;51m \e[0m\e[H\e[?1000h'
+IFS= read -rsn30 report
+printf '\e[?1000l\e[2J'
+if [ "$report" = $'\e[M H4\e[M#H4\e[MaH4\e[M H4\e[M#R9' ]; then
+  printf '\e]11;#0000ff\a'
+else
+  printf '%q\n' "$report"
+fi

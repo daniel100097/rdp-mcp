@@ -1,0 +1,131 @@
+use std::{thread, time::Duration};
+
+use anyhow::{Result, anyhow, bail};
+use image::RgbImage;
+use ironrdp::{
+    client::{
+        config::{ConfigBuilder, Destination},
+        output_channel::output_channel,
+        rdp::{RdpClient, RdpInputEvent, RdpInputSender, RdpOutputEvent},
+    },
+    input::{Database, MouseButton, MousePosition, Operation, Scancode, WheelRotations},
+    pdu::rdp::capability_sets::MajorPlatformType,
+};
+use tokio::{
+    runtime::Builder,
+    select,
+    sync::{
+        mpsc::{self, error::TrySendError},
+        watch,
+    },
+    time::sleep,
+};
+
+use crate::{
+    keys::Key,
+    session::{Button, CONNECT_TIMEOUT, Direction, Input, Rect, paint},
+    store::{Kind, Profile},
+};
+
+pub async fn run(p: Profile, frame: watch::Sender<RgbImage>, mut input: mpsc::Receiver<Input>) -> Result<()> {
+    // NLA proves to us that the server knows the password, plain TLS does not. So never offer both,
+    // or anyone on the network path could ask for the weaker one and read the password.
+    let nla = p.kind == Kind::Rdp;
+    let (domain, username) = p.username.split_once('\\').unwrap_or(("", &p.username));
+    let mut config = ConfigBuilder::new()
+        .with_destination(Destination::from_parts(p.host, p.port))
+        .with_username(username)
+        .with_password(p.password)
+        .with_credssp(nla)
+        .with_tls(!nla)
+        .with_autologon(true)
+        .with_keyboard_layout(0x409) // US, which the scancodes in keys.rs are for
+        .with_desktop_width(p.width)
+        .with_desktop_height(p.height)
+        .with_pointer_software_rendering(true)
+        .with_connection_timeout(CONNECT_TIMEOUT)
+        .with_client_build(0)
+        .with_client_dir("")
+        .with_client_name("rdp-mcp")
+        .with_platform(MajorPlatformType::UNIX);
+    if !domain.is_empty() {
+        config = config.with_domain(domain);
+    }
+
+    let (output, mut events) = output_channel(64);
+    let client = RdpClient::new(config.build()?, output).with_desktop_updates();
+    let sender = client.input_sender();
+    // The client is not Send, so it cannot be a task on the shared runtime.
+    let runtime = Builder::new_current_thread().enable_all().build()?;
+    thread::spawn(move || runtime.block_on(client.run()));
+    let _close = CloseOnDrop(sender.clone());
+
+    let draw = async {
+        while let Some(event) = events.recv().await {
+            match event {
+                RdpOutputEvent::DesktopUpdate(update) => {
+                    frame.send_if_modified(|image| {
+                        let region = update.region();
+                        let rect = Rect { x: region.left, y: region.top, width: region.right - region.left + 1 };
+                        let pixels = update.buffer().iter().map(|p| {
+                            let [_, r, g, b] = p.to_be_bytes();
+                            [r, g, b]
+                        });
+                        paint(image, (update.width().get(), update.height().get()), rect, pixels)
+                    });
+                }
+                RdpOutputEvent::ConnectionFailure(e) => return Err(anyhow!(e)),
+                RdpOutputEvent::Terminated(Ok(reason)) => bail!("the server ended the session: {reason}"),
+                RdpOutputEvent::Terminated(Err(e)) => return Err(anyhow!(e)),
+                RdpOutputEvent::ServerInputFlags(flags) => tracing::debug!(?flags),
+                _ => {}
+            }
+        }
+        bail!("the RDP client stopped")
+    };
+    let forward_input = async {
+        let mut state = Database::new();
+        while let Some(event) = input.recv().await {
+            let mut event = RdpInputEvent::FastPath(state.apply([operation(event)]));
+            while let Err(TrySendError::Full(rejected)) = sender.try_send(event) {
+                event = rejected;
+                sleep(Duration::from_millis(5)).await;
+            }
+        }
+    };
+    select! {
+        result = draw => result,
+        () = forward_input => Ok(()),
+    }
+}
+
+struct CloseOnDrop(RdpInputSender);
+
+impl Drop for CloseOnDrop {
+    fn drop(&mut self) {
+        self.0.request_close();
+    }
+}
+
+fn operation(input: Input) -> Operation {
+    let wheel = |is_vertical, rotation_units| Operation::WheelRotations(WheelRotations { is_vertical, rotation_units });
+    match input {
+        Input::Move(x, y) => Operation::MouseMove(MousePosition { x, y }),
+        Input::Button(button, down) => {
+            let button = match button {
+                Button::Left => MouseButton::Left,
+                Button::Middle => MouseButton::Middle,
+                Button::Right => MouseButton::Right,
+            };
+            if down { Operation::MouseButtonPressed(button) } else { Operation::MouseButtonReleased(button) }
+        }
+        Input::Scroll(Direction::Up) => wheel(true, 120),
+        Input::Scroll(Direction::Down) => wheel(true, -120),
+        Input::Scroll(Direction::Left) => wheel(false, -120),
+        Input::Scroll(Direction::Right) => wheel(false, 120),
+        Input::Key(Key::Char(c), true) => Operation::UnicodeKeyPressed(c),
+        Input::Key(Key::Char(c), false) => Operation::UnicodeKeyReleased(c),
+        Input::Key(Key::Physical { scancode, .. }, true) => Operation::KeyPressed(Scancode::from_u16(scancode)),
+        Input::Key(Key::Physical { scancode, .. }, false) => Operation::KeyReleased(Scancode::from_u16(scancode)),
+    }
+}

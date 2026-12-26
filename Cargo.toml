@@ -1,0 +1,36 @@
+[package]
+name = "rdp-mcp"
+version = "0.1.0"
+edition = "2024"
+description = "MCP server that lets an agent see and control RDP and VNC desktops"
+repository = "https://github.com/daniel100097/rdp-mcp"
+publish = false
+
+[dependencies]
+anyhow = "1"
+aws-lc-rs = "1"
+axum = "0.8"
+base64 = "0.23"
+image = { version = "0.25", default-features = false, features = ["png"] }
+ironrdp = { version = "0.19", features = ["client", "rustls", "input", "client-openh264"] }
+rmcp = { version = "3.17", features = ["transport-streamable-http-server"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+vnc-rs = "0.6"
+
+[dev-dependencies]
+reqwest = { version = "0.13", default-features = false, features = ["form"] }
+rmcp = { version = "3.17", features = ["client", "transport-streamable-http-client-reqwest"] }
+
+[profile.release]
+lto = "thin"
+strip = true
+
+# Servers can send the whole screen many times a second. Unoptimized code cannot keep up with that.
+[profile.dev.package]
+ironrdp-graphics.opt-level = 3
+ironrdp-session.opt-level = 3
+rdp-mcp.opt-level = 3

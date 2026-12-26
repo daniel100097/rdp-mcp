@@ -1,0 +1,27 @@
+<h2>Servers</h2>
+<ul>{servers}</ul>
+
+<h2>Add a server</h2>
+<form method="post" action="/servers" autocomplete="off">
+  <label>Name <input name="name" required maxlength="64" pattern="[A-Za-z0-9_\-]+">
+    <small>The agent uses this name. Letters, digits, - and _</small></label>
+  <label>Protocol
+    <select name="kind">
+      <option value="rdp">RDP (Windows, with NLA)</option>
+      <option value="rdp-tls">RDP without NLA (e.g. xrdp)</option>
+      <option value="vnc">VNC</option>
+    </select>
+    <small>Without NLA the server's identity is not checked, and VNC is not encrypted. Use both only on a network you trust.</small></label>
+  <label>Host <input name="host" required></label>
+  <label>Port <input name="port" type="number" min="1" max="65535" value="3389" required>
+    <small>Usually 3389 for RDP and 5900 for VNC</small></label>
+  <label>User <input name="username">
+    <small>DOMAIN\user also works. Leave empty for VNC, unless it is a Mac.</small></label>
+  <label>Password <input name="password" type="password" autocomplete="new-password"></label>
+  <label>Width <input name="width" type="number" min="640" max="4096" step="2" value="1280" required></label>
+  <label>Height <input name="height" type="number" min="480" max="4096" step="2" value="800" required>
+    <small>RDP only. Screenshots wider or higher than 1280 pixels are scaled down.</small></label>
+  <label>Token <input name="token" type="password" autocomplete="off">
+    <small>Leave empty to create a new one, or paste an existing one to give that agent this server too.</small></label>
+  <button>Save</button>
+</form>
