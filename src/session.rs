@@ -22,6 +22,9 @@ const MAX_EDGE: u32 = 1280;
 const MAX_ZOOM: f64 = 4.0;
 /// Gap between input events, because GUIs miss clicks and drags that take no time at all.
 const STEP: Duration = Duration::from_millis(20);
+/// The same after ctrl, shift and the like. KDE passes them through its on-screen keyboard and back, and they get stuck
+/// if the next change comes before that is done. 100 ms were not always enough on a busy PC.
+const MODIFIER_STEP: Duration = Duration::from_millis(200);
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Button {
@@ -157,19 +160,32 @@ impl Session {
 
     pub async fn keys(&self, keys: &[Key], down: bool) -> Result<()> {
         for &key in keys {
-            self.send(Input::Key(key, down)).await?;
+            self.input.send(Input::Key(key, down)).await.map_err(|_| closed())?;
+            sleep(if key.is_modifier() { MODIFIER_STEP } else { STEP }).await;
         }
         Ok(())
     }
 
-    pub async fn type_text(&self, text: &str) -> Result<()> {
-        for c in text.chars().filter(|&c| c != '\r') {
+    /// Presses one list of keys after the other. The last key of each is pressed while the others, modifiers, are held.
+    /// An empty list is a pause.
+    pub async fn type_keys(&self, chords: &[Vec<Key>]) -> Result<()> {
+        let mut held: &[Key] = &[];
+        for chord in chords {
+            let Some((&key, modifiers)) = chord.split_last() else {
+                sleep(MODIFIER_STEP).await;
+                continue;
+            };
+            if modifiers != held {
+                self.keys(held, false).await?;
+                self.keys(modifiers, true).await?;
+                held = modifiers;
+            }
             for down in [true, false] {
-                self.input.send(Input::Key(Key::typing(c), down)).await.map_err(|_| closed())?;
+                self.input.send(Input::Key(key, down)).await.map_err(|_| closed())?;
             }
             sleep(Duration::from_millis(5)).await;
         }
-        Ok(())
+        self.keys(held, false).await
     }
 
     async fn send(&self, input: Input) -> Result<()> {

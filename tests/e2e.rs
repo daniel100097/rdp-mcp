@@ -29,6 +29,8 @@ const BLUE: [u8; 3] = [0, 0, 255];
 const WHITE: [u8; 3] = [255, 255, 255];
 
 const GNOME: &str = "23391";
+/// FreeRDP's shadow server for X11, which does not implement text input. So this one gets real key presses.
+const SHADOW: &str = "23390";
 
 /// The ways to pass the login.
 enum Login {
@@ -86,6 +88,9 @@ impl Agent {
         ];
         if protocol == "novnc" {
             options = vec![("host", &link)];
+        }
+        if port == SHADOW {
+            options.push(("keyboard", "us"));
         }
         let options = options.into_iter();
         let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_rdp-mcp"));
@@ -171,8 +176,8 @@ fn filled(image: &RgbImage, color: [u8; 3]) -> bool {
     find(image, color).0 > (image.width() * image.height() / 2) as usize
 }
 
-/// `text` contains the characters the server is known to accept as text input.
-async fn drive(login: Login, protocol: &str, port: &str, size: (u32, u32), text: Option<&str>) {
+/// `text` contains the characters the server is known to accept.
+async fn drive(login: Login, protocol: &str, port: &str, size: (u32, u32), text: &str) {
     let agent = Agent::start(login, protocol, port).await;
     assert_eq!(agent.screenshot().await.dimensions(), size);
     if let Some(server) = &agent.server {
@@ -193,12 +198,10 @@ async fn drive(login: Login, protocol: &str, port: &str, size: (u32, u32), text:
     agent.enter("sleep 1000").await;
     agent.call("key", json!({ "keys": "ctrl+c" })).await;
 
-    if let Some(text) = text {
-        let bytes: String = text.bytes().map(|b| format!("\\x{b:02x}")).collect();
-        let check = format!("clear; [ '{text}' = $'{bytes}' ] && printf '\\e]11;#00ff00\\a'\n");
-        agent.call("type", json!({ "text": check })).await;
-        agent.wait_for("typing", |image| filled(image, GREEN)).await;
-    }
+    let bytes: String = text.bytes().map(|b| format!("\\x{b:02x}")).collect();
+    let check = format!("clear; [ '{text}' = $'{bytes}' ] && printf '\\e]11;#00ff00\\a'\n");
+    agent.call("type", json!({ "text": check })).await;
+    agent.wait_for("typing", |image| filled(image, GREEN)).await;
 
     // Marks two terminal cells and turns blue if it is clicked, scrolled and dragged exactly there.
     agent.enter("mousecheck").await;
@@ -238,14 +241,13 @@ async fn http_needs_a_host_and_no_browser() {
 #[ignore = "needs the test desktops"]
 async fn rdp_without_nla() {
     // xrdp drops characters that are not on a US keyboard.
-    drive(Login::Env, "rdp-tls", "23389", (1280, 800), Some("aB#/~|$")).await;
+    drive(Login::Env, "rdp-tls", "23389", (1280, 800), "aB#/~|$").await;
 }
 
 #[tokio::test]
 #[ignore = "needs the test desktops"]
 async fn rdp_with_nla() {
-    // FreeRDP's shadow server for X11 does not implement text input.
-    drive(Login::Args, "rdp", "23390", (1280, 800), None).await;
+    drive(Login::Args, "rdp", SHADOW, (1280, 800), "aB#/~|$").await;
 }
 
 /// Only sends pictures through the graphics pipeline, and redirects the client twice: to the login screen and then to
@@ -254,17 +256,17 @@ async fn rdp_with_nla() {
 #[ignore = "needs the test desktops"]
 async fn gnome_remote_login() {
     // GNOME drops characters that are not on the keyboard layout of the session.
-    drive(Login::File, "rdp", GNOME, (1280, 800), Some("aB#/~|$")).await;
+    drive(Login::File, "rdp", GNOME, (1280, 800), "aB#/~|$").await;
 }
 
 #[tokio::test]
 #[ignore = "needs the test desktops"]
 async fn vnc_scaled_down() {
-    drive(Login::Http, "vnc", "25900", (1280, 720), Some("aB#/~|$ä€")).await;
+    drive(Login::Http, "vnc", "25900", (1280, 720), "aB#/~|$ä€").await;
 }
 
 #[tokio::test]
 #[ignore = "needs the test desktops"]
 async fn novnc_link() {
-    drive(Login::Args, "novnc", "26080", (1280, 800), Some("aB#/~|$ä€")).await;
+    drive(Login::Args, "novnc", "26080", (1280, 800), "aB#/~|$ä€").await;
 }

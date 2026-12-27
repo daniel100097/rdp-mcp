@@ -21,6 +21,7 @@ This is for Claude Code, but it works with every MCP client. One server is one d
 | `RDP_PROTOCOL` | `--protocol` | `rdp` (default, with NLA), `rdp-tls` (without NLA, e.g. xrdp) or `vnc` |
 | `RDP_PORT` | `--port` | Default 3389, for VNC 5900 |
 | `RDP_WIDTH`, `RDP_HEIGHT` | `--width`, `--height` | RDP only, default 1280x800 |
+| `RDP_KEYBOARD` | `--keyboard` | RDP only, keyboard layout of the desktop: `us` or `de`. [For KDE](#kde) |
 | `RDP_CONFIG` | `--config` | Take all of the above from a file |
 | `RDP_LISTEN` | `--listen` | Use HTTP and take all of the above from the URL |
 
@@ -71,7 +72,8 @@ Special characters have to be percent-encoded, for example `%26` for `&`, `%2B` 
 - Coordinates are pixels of the screenshot, whose size comes with every image. Desktops larger than 1280 pixels are scaled down, because models scale bigger images themselves and then click in the wrong place. The server converts the coordinates back.
 - `zoom` shows a part of the screen enlarged and in the full resolution of the desktop, for small text.
 - The connection opens on first use and closes after 10 minutes without a call.
-- Shortcuts assume a US keyboard layout, which RDP sessions are opened with. `type` does not depend on the layout.
+- `type` sends text and leaves it to the server to find the keys, so it does not depend on the layout. With `RDP_KEYBOARD` it presses the keys itself and refuses text with characters that the layout does not have.
+- Shortcuts use the layout of `RDP_KEYBOARD`, or US without it. RDP sessions are opened with the same.
 
 ## Fedora and other GNOME or KDE desktops
 
@@ -89,6 +91,13 @@ grdctl --headless rdp disable-view-only
 grdctl --headless rdp enable
 sudo systemctl start gnome-headless-session@$USER   # again after every reboot
 ```
+
+### KDE
+
+With Plasma's on-screen keyboard, which Fedora turns on, capitals and symbols arrive wrong and shift stays pressed. This is a bug in KWin (seen in 6.8.4): it mixes up the order of shift and the key when a server sends text. There are two ways around it:
+
+- **Turn the on-screen keyboard off** (*Virtual Keyboard* in the system settings, choose *None*). Typing is fast then and works with every layout.
+- **Set `RDP_KEYBOARD`** to the layout of the desktop, `us` or `de`. The on-screen keyboard can stay on, but typing takes 0.4 seconds longer for every change to capitals or symbols, and is limited to the characters of the layout.
 
 ## Security
 

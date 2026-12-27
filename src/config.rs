@@ -7,6 +7,8 @@ use clap::{Parser, ValueEnum};
 use serde::Deserialize;
 use url::Url;
 
+use crate::keys::Keyboard;
+
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash, Debug, Deserialize, ValueEnum)]
 #[serde(rename_all = "kebab-case")]
 pub enum Protocol {
@@ -44,6 +46,9 @@ pub struct Desktop {
     /// Height of the desktop, RDP only [default: 800]
     #[arg(long, env = "RDP_HEIGHT")]
     pub height: Option<u16>,
+    /// Keyboard layout of the desktop, RDP only. Types with its keys instead of sending text, for KDE with its on-screen keyboard
+    #[arg(long, env = "RDP_KEYBOARD", value_enum)]
+    pub keyboard: Option<Keyboard>,
 }
 
 impl Desktop {
@@ -107,6 +112,7 @@ mod tests {
         assert_eq!(parse("--host mac --protocol vnc").unwrap().port(), 5900);
         assert_eq!(parse("--host http://me:secret@pc:80/?path=secret#password=secret").unwrap().name(), "pc");
         assert_eq!(parse("--host http://:secret").unwrap().name(), "the link");
+        assert_eq!((pc.keyboard, parse("--host pc --keyboard de").unwrap().keyboard), (None, Some(Keyboard::De)));
         assert!(parse("").is_err());
         assert!(parse("--username me").is_err());
         assert!(Args::try_parse_from(["rdp-mcp", "--listen", "127.0.0.1:0"]).is_ok());
