@@ -1,7 +1,7 @@
 //! Drives real desktops through the real binary, seeing only what an agent sees. Needs the test desktops:
 //!
 //! docker build -t rdp-mcp-test-desktop tests/desktop
-//! docker run -d --rm -p 23389:3389 -p 23390:3390 -p 25900:5900 rdp-mcp-test-desktop
+//! docker run -d --rm -p 23389:3389 -p 23390:3390 -p 25900:5900 -p 26080:6080 rdp-mcp-test-desktop
 //! docker build -t rdp-mcp-test-gnome -f tests/gnome/Dockerfile tests/desktop
 //! docker run -d --rm -p 23391:3389 --tmpfs /run --cap-add SYS_ADMIN --security-opt seccomp=unconfined \
 //!   --security-opt apparmor=unconfined rdp-mcp-test-gnome
@@ -18,11 +18,10 @@ use rmcp::{
     RoleClient, ServiceExt,
     model::CallToolRequestParams,
     service::RunningService,
-    transport::{StreamableHttpClientTransport, streamable_http_client::StreamableHttpClientTransportConfig},
+    transport::{StreamableHttpClientTransport, TokioChildProcess},
 };
 use serde_json::{Value, json};
 
-const PASSWORD: &str = "correct horse battery";
 const MAGENTA: [u8; 3] = [255, 0, 255];
 const CYAN: [u8; 3] = [0, 255, 255];
 const GREEN: [u8; 3] = [0, 255, 0];
@@ -31,62 +30,85 @@ const WHITE: [u8; 3] = [255, 255, 255];
 
 const GNOME: &str = "23391";
 
-struct Agent {
-    client: RunningService<RoleClient, ()>,
-    process: Child,
-    data_dir: std::path::PathBuf,
+/// The ways to pass the login.
+enum Login {
+    Env,
+    Args,
+    File,
+    Http,
 }
 
-impl Drop for Agent {
+struct Agent {
+    client: RunningService<RoleClient, ()>,
+    server: Option<Server>,
+}
+
+/// The program with `--listen`.
+struct Server {
+    process: Child,
+    url: String,
+}
+
+impl Drop for Server {
     fn drop(&mut self) {
         let _ = self.process.kill();
-        let _ = std::fs::remove_dir_all(&self.data_dir);
+    }
+}
+
+impl Server {
+    fn start() -> Self {
+        let mut process = Command::new(env!("CARGO_BIN_EXE_rdp-mcp"))
+            .args(["--listen", "127.0.0.1:0"])
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut log = BufReader::new(process.stderr.take().unwrap()).lines().map(Result::unwrap);
+        let url = log.find_map(|line| Some(line[line.find("http://")?..].to_owned())).unwrap();
+        std::thread::spawn(move || log.for_each(|line| println!("{line}")));
+        Self { process, url: format!("{url}/mcp") }
+    }
+
+    async fn connect(&self, query: &str) -> RunningService<RoleClient, ()> {
+        ().serve(StreamableHttpClientTransport::from_uri(format!("{}?{query}", self.url))).await.unwrap()
     }
 }
 
 impl Agent {
-    async fn start(kind: &str, port: &str) -> Self {
-        let data_dir = std::env::temp_dir().join(format!("rdp-mcp-e2e-{port}-{}", std::process::id()));
-        let mut process = Command::new(env!("CARGO_BIN_EXE_rdp-mcp"))
-            .envs([("ADMIN_PASSWORD", PASSWORD), ("LISTEN", "127.0.0.1:0"), ("DATA_DIR", data_dir.to_str().unwrap())])
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut log = BufReader::new(process.stdout.take().unwrap()).lines().map(Result::unwrap);
-        let url = log.find_map(|line| Some(line[line.find("http://")?..].to_owned())).unwrap();
-        std::thread::spawn(move || log.for_each(|line| println!("{line}")));
-
-        let http = reqwest::Client::new();
-        let user = if kind == "vnc" { "" } else { "test" };
-        let form = [
-            ("name", "desk"),
-            ("token", ""),
-            ("kind", kind),
+    async fn start(login: Login, protocol: &str, port: &str) -> Self {
+        let user = if protocol == "vnc" { "" } else { "test" };
+        let link = format!("http://127.0.0.1:{port}/vnc.html?autoconnect=true#password=test");
+        let mut options = vec![
             ("host", "127.0.0.1"),
             ("port", port),
+            ("protocol", protocol),
             ("username", user),
             ("password", "test"),
-            ("width", "1280"),
-            ("height", "800"),
         ];
-        let create = || http.post(format!("{url}/servers")).form(&form);
-        assert_eq!(create().send().await.unwrap().status(), 401);
-        assert_eq!(create().basic_auth("admin", Some("wrong")).send().await.unwrap().status(), 401);
-        let evil = create().basic_auth("admin", Some(PASSWORD)).header("Origin", "https://evil.example");
-        assert_eq!(evil.send().await.unwrap().status(), 403);
-        let page = create().basic_auth("admin", Some(PASSWORD)).send().await.unwrap().text().await.unwrap();
-        let token = page.split("<pre>").nth(1).unwrap().split("</pre>").next().unwrap();
-
-        let unknown_token = http.post(format!("{url}/mcp")).bearer_auth("A".repeat(43)).send().await.unwrap();
-        assert_eq!(unknown_token.status(), 401);
-
-        let config = StreamableHttpClientTransportConfig::with_uri(format!("{url}/mcp")).auth_header(token);
-        let client = ().serve(StreamableHttpClientTransport::from_config(config)).await.unwrap();
-        Self { client, process, data_dir }
+        if protocol == "novnc" {
+            options = vec![("host", &link)];
+        }
+        let options = options.into_iter();
+        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_rdp-mcp"));
+        match login {
+            Login::Env => command.envs(options.map(|(name, value)| (format!("RDP_{}", name.to_uppercase()), value))),
+            Login::Args => command.args(options.map(|(name, value)| format!("--{name}={value}"))),
+            Login::File => {
+                let path = std::env::temp_dir().join(format!("rdp-mcp-e2e-{}.json", std::process::id()));
+                let port: u16 = port.parse().unwrap();
+                let file = json!({ "host": "127.0.0.1", "port": port, "username": user, "password": "test" });
+                std::fs::write(&path, file.to_string()).unwrap();
+                command.arg("--config").arg(path)
+            }
+            Login::Http => {
+                let server = Server::start();
+                let query = options.map(|(name, value)| format!("{name}={value}")).collect::<Vec<_>>().join("&");
+                return Self { client: server.connect(&query).await, server: Some(server) };
+            }
+        };
+        Self { client: ().serve(TokioChildProcess::new(command).unwrap()).await.unwrap(), server: None }
     }
 
-    async fn call(&self, tool: &'static str, mut args: Value) -> Vec<Value> {
-        args["server"] = "desk".into();
+    async fn call(&self, tool: &'static str, args: Value) -> Vec<Value> {
         let request = CallToolRequestParams::new(tool).with_arguments(args.as_object().unwrap().clone());
         let result = serde_json::to_value(self.client.call_tool(request).await.unwrap()).unwrap();
         assert_ne!(result["isError"], true, "{tool}: {result}");
@@ -110,7 +132,7 @@ impl Agent {
                 return image;
             }
         }
-        let path = self.data_dir.with_extension("png");
+        let path = std::env::temp_dir().join(format!("rdp-mcp-e2e-{}.png", std::process::id()));
         self.screenshot().await.save(&path).unwrap();
         panic!("{what} failed, see {}", path.display());
     }
@@ -150,10 +172,15 @@ fn filled(image: &RgbImage, color: [u8; 3]) -> bool {
 }
 
 /// `text` contains the characters the server is known to accept as text input.
-async fn drive(kind: &str, port: &str, size: (u32, u32), text: Option<&str>) {
-    let agent = Agent::start(kind, port).await;
-    assert_eq!(agent.call("list_servers", json!({})).await[0]["text"], "desk");
+async fn drive(login: Login, protocol: &str, port: &str, size: (u32, u32), text: Option<&str>) {
+    let agent = Agent::start(login, protocol, port).await;
     assert_eq!(agent.screenshot().await.dimensions(), size);
+    if let Some(server) = &agent.server {
+        // The desktop is open now, but only for those who know the password.
+        let other = server.connect(&format!("host=127.0.0.1&port={port}&protocol={protocol}&password=wrong")).await;
+        let result = other.call_tool(CallToolRequestParams::new("screenshot")).await.unwrap();
+        assert_eq!(result.is_error, Some(true));
+    }
     let (gnome, scaled_down) = (port == GNOME, size == (1280, 720));
     if gnome {
         agent.log_in().await;
@@ -192,7 +219,7 @@ async fn drive(kind: &str, port: &str, size: (u32, u32), text: Option<&str>) {
     agent.wait_for("mouse", |image| filled(image, BLUE)).await;
 
     // The desktop outlives the connection.
-    agent.call("disconnect_server", json!({})).await;
+    agent.call("disconnect", json!({})).await;
     if gnome {
         agent.log_in().await;
     }
@@ -200,17 +227,25 @@ async fn drive(kind: &str, port: &str, size: (u32, u32), text: Option<&str>) {
 }
 
 #[tokio::test]
+async fn http_needs_a_host_and_no_browser() {
+    let server = Server::start();
+    let post = |query| reqwest::Client::new().post(format!("{}?{query}", server.url));
+    assert_eq!(post("password=test").send().await.unwrap().status(), 400);
+    assert_eq!(post("host=pc").header("Origin", "http://127.0.0.1").send().await.unwrap().status(), 403);
+}
+
+#[tokio::test]
 #[ignore = "needs the test desktops"]
 async fn rdp_without_nla() {
     // xrdp drops characters that are not on a US keyboard.
-    drive("rdp-tls", "23389", (1280, 800), Some("aB#/~|$")).await;
+    drive(Login::Env, "rdp-tls", "23389", (1280, 800), Some("aB#/~|$")).await;
 }
 
 #[tokio::test]
 #[ignore = "needs the test desktops"]
 async fn rdp_with_nla() {
     // FreeRDP's shadow server for X11 does not implement text input.
-    drive("rdp", "23390", (1280, 800), None).await;
+    drive(Login::Args, "rdp", "23390", (1280, 800), None).await;
 }
 
 /// Only sends pictures through the graphics pipeline, and redirects the client twice: to the login screen and then to
@@ -219,11 +254,17 @@ async fn rdp_with_nla() {
 #[ignore = "needs the test desktops"]
 async fn gnome_remote_login() {
     // GNOME drops characters that are not on the keyboard layout of the session.
-    drive("rdp", GNOME, (1280, 800), Some("aB#/~|$")).await;
+    drive(Login::File, "rdp", GNOME, (1280, 800), Some("aB#/~|$")).await;
 }
 
 #[tokio::test]
 #[ignore = "needs the test desktops"]
 async fn vnc_scaled_down() {
-    drive("vnc", "25900", (1280, 720), Some("aB#/~|$ä€")).await;
+    drive(Login::Http, "vnc", "25900", (1280, 720), Some("aB#/~|$ä€")).await;
+}
+
+#[tokio::test]
+#[ignore = "needs the test desktops"]
+async fn novnc_link() {
+    drive(Login::Args, "novnc", "26080", (1280, 800), Some("aB#/~|$ä€")).await;
 }

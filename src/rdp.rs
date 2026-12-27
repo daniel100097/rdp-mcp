@@ -22,26 +22,26 @@ use tokio::{
 };
 
 use crate::{
+    config::{Desktop, Protocol},
     keys::Key,
     session::{Button, CONNECT_TIMEOUT, Direction, Input, Rect, paint},
-    store::{Kind, Profile},
 };
 
-pub async fn run(p: Profile, frame: watch::Sender<RgbImage>, mut input: mpsc::Receiver<Input>) -> Result<()> {
+pub async fn run(p: Desktop, frame: watch::Sender<RgbImage>, mut input: mpsc::Receiver<Input>) -> Result<()> {
     // NLA proves to us that the server knows the password, plain TLS does not. So never offer both,
     // or anyone on the network path could ask for the weaker one and read the password.
-    let nla = p.kind == Kind::Rdp;
+    let nla = p.protocol == Protocol::Rdp;
     let (domain, username) = p.username.split_once('\\').unwrap_or(("", &p.username));
     let mut config = ConfigBuilder::new()
-        .with_destination(Destination::from_parts(p.host, p.port))
+        .with_destination(Destination::from_parts(p.host.as_str(), p.port()))
         .with_username(username)
         .with_password(p.password)
         .with_credssp(nla)
         .with_tls(!nla)
         .with_autologon(true)
         .with_keyboard_layout(0x409) // US, which the scancodes in keys.rs are for
-        .with_desktop_width(p.width)
-        .with_desktop_height(p.height)
+        .with_desktop_width(p.width.unwrap_or(1280))
+        .with_desktop_height(p.height.unwrap_or(800))
         .with_pointer_software_rendering(true)
         .with_connection_timeout(CONNECT_TIMEOUT)
         .with_client_build(0)

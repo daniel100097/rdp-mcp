@@ -6,12 +6,8 @@ WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
 RUN mkdir src && echo 'fn main() {}' > src/main.rs && cargo build --release --locked
 COPY src src
-RUN touch src/main.rs && cargo build --release --locked && mkdir /data
+RUN touch src/main.rs && cargo build --release --locked
 
 FROM gcr.io/distroless/cc-debian13:nonroot
 COPY --from=build /app/target/release/rdp-mcp /
-COPY --from=build --chown=nonroot:nonroot /data /data
-ENV DATA_DIR=/data
-VOLUME /data
-EXPOSE 8080
 ENTRYPOINT ["/rdp-mcp"]

@@ -1,9 +1,9 @@
-# Desktops for tests/e2e.rs: xrdp on 3389, RDP with NLA on 3390, a 1920x1080 VNC server on 5900.
+# Desktops for tests/e2e.rs: xrdp on 3389, RDP with NLA on 3390, a 1920x1080 VNC server on 5900, noVNC on 6080.
 # User, NLA user and VNC password are all "test".
 FROM debian:trixie-slim
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-      xrdp xorgxrdp tigervnc-standalone-server tigervnc-tools freerdp3-shadow-x11 winpr3-utils \
+      xrdp xorgxrdp tigervnc-standalone-server tigervnc-tools freerdp3-shadow-x11 winpr3-utils novnc \
       xterm xauth dbus-x11 locales \
  && rm -rf /var/lib/apt/lists/* \
  && echo "en_US.UTF-8 UTF-8" > /etc/locale.gen && locale-gen
