@@ -21,7 +21,7 @@ use tokio::{
 
 use crate::{
     config::Desktop,
-    keys::parse_combo,
+    keys::{self, Keyboard, parse_combo},
     session::{self, Session},
 };
 
@@ -50,6 +50,11 @@ impl App {
         let Ok(mut open) = self.open.try_lock() else { return false }; // in use
         open.take_if(|open| open.last_used.elapsed() >= IDLE_TIMEOUT);
         open.is_none()
+    }
+
+    /// VNC finds the keys for a character reliably, so it does not need to know the layout.
+    fn keyboard(&self) -> Option<Keyboard> {
+        self.desktop.keyboard.filter(|_| !self.desktop.is_vnc())
     }
 
     /// The open session, connecting if there is none.
@@ -213,7 +218,10 @@ impl App {
 
     #[tool(description = "Click at a position")]
     async fn click(&self, Parameters(p): Parameters<Click>) -> Reply {
-        let modifiers = p.modifiers.filter(|m| !m.is_empty()).map_or(Ok(vec![]), |m| parse_combo(&m))?;
+        let modifiers = p
+            .modifiers
+            .filter(|m| !m.is_empty())
+            .map_or(Ok(vec![]), |m| parse_combo(&m, self.keyboard().unwrap_or_default()))?;
         let session = self.session().await?;
         let click = async {
             session.move_to(p.x, p.y).await?;
@@ -269,14 +277,18 @@ impl App {
         done(scroll.await)
     }
 
-    #[tool(name = "type", description = "Type text into the focused window. A line break presses Return.")]
+    #[tool(
+        name = "type",
+        description = "Type text into the focused window. A line break presses Return. If capitals or symbols come out wrong, the user has to turn off KDE's on-screen keyboard or set the keyboard option of rdp-mcp."
+    )]
     async fn type_text(&self, Parameters(p): Parameters<Type>) -> Reply {
-        done(self.session().await?.type_text(&p.text).await)
+        let chords = keys::typing(&p.text, self.keyboard())?;
+        done(self.session().await?.type_keys(&chords).await)
     }
 
     #[tool(description = "Press a key or key combination")]
     async fn key(&self, Parameters(p): Parameters<PressKey>) -> Reply {
-        let mut keys = parse_combo(&p.keys)?;
+        let mut keys = parse_combo(&p.keys, self.keyboard().unwrap_or_default())?;
         let session = self.session().await?;
         let press = async {
             session.keys(&keys, true).await?;

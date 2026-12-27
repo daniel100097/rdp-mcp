@@ -39,7 +39,7 @@ pub async fn run(p: Desktop, frame: watch::Sender<RgbImage>, mut input: mpsc::Re
         .with_credssp(nla)
         .with_tls(!nla)
         .with_autologon(true)
-        .with_keyboard_layout(0x409) // US, which the scancodes in keys.rs are for
+        .with_keyboard_layout(p.keyboard.unwrap_or_default().id())
         .with_desktop_width(p.width.unwrap_or(1280))
         .with_desktop_height(p.height.unwrap_or(800))
         .with_pointer_software_rendering(true)
