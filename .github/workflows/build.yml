@@ -21,7 +21,7 @@ jobs:
       - name: Start test desktops
         run: |
           docker build -t rdp-mcp-test-desktop tests/desktop
-          docker run -d -p 23389:3389 -p 23390:3390 -p 25900:5900 rdp-mcp-test-desktop
+          docker run -d -p 23389:3389 -p 23390:3390 -p 25900:5900 -p 26080:6080 rdp-mcp-test-desktop
           docker build -t rdp-mcp-test-gnome -f tests/gnome/Dockerfile tests/desktop
           docker run -d -p 23391:3389 --tmpfs /run --cap-add SYS_ADMIN --security-opt seccomp=unconfined \
             --security-opt apparmor=unconfined rdp-mcp-test-gnome

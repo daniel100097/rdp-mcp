@@ -13,12 +13,7 @@ use tokio::{
     time::{sleep, timeout},
 };
 
-use crate::{
-    keys::Key,
-    rdp,
-    store::{Kind, Profile},
-    vnc,
-};
+use crate::{config::Desktop, keys::Key, rdp, vnc};
 
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Models shrink bigger images on their own, which would silently shift their coordinates.
@@ -66,13 +61,14 @@ impl Drop for Session {
 }
 
 impl Session {
-    pub async fn open(profile: Profile) -> Result<Self> {
+    pub async fn open(desktop: Desktop) -> Result<Self> {
         let (frame_tx, frame) = watch::channel(RgbImage::default());
         let (input, input_rx) = mpsc::channel(64);
         let task = tokio::spawn(async move {
-            match profile.kind {
-                Kind::Vnc => vnc::run(profile, frame_tx, input_rx).await,
-                Kind::Rdp | Kind::RdpTls => rdp::run(profile, frame_tx, input_rx).await,
+            if desktop.is_vnc() {
+                vnc::run(desktop, frame_tx, input_rx).await
+            } else {
+                rdp::run(desktop, frame_tx, input_rx).await
             }
         });
         let mut session = Self { frame, input, task };
