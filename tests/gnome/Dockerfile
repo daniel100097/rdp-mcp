@@ -1,6 +1,6 @@
 # Fedora 45 with GNOME's "Remote Login" on 3389, for tests/e2e.rs. A login screen, then a full screen terminal.
 # docker run needs: --cap-add SYS_ADMIN --security-opt seccomp=unconfined --security-opt apparmor=unconfined --tmpfs /run
-# and for the clipboard: --device /dev/fuse
+# and for the clipboard: --device /dev/fuse. On Ubuntu 26.04 also: sudo apparmor_parser -R /etc/apparmor.d/fusermount3
 # RDP user, RDP password, user and password are all "test".
 FROM registry.fedoraproject.org/fedora:45
 RUN dnf -y install --setopt=install_weak_deps=False \

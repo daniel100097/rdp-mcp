@@ -20,12 +20,19 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - name: Start test desktops
         run: |
+          # AppArmor on Ubuntu 26.04 also applies this to containers, and GNOME crashes if it cannot mount its clipboard.
+          sudo apparmor_parser -R /etc/apparmor.d/fusermount3 || true
           docker build -t rdp-mcp-test-desktop tests/desktop
           docker run -d -p 23389:3389 -p 23390:3390 -p 25900:5900 -p 26080:6080 rdp-mcp-test-desktop
           docker build -t rdp-mcp-test-gnome -f tests/gnome/Dockerfile tests/desktop
-          docker run -d -p 23391:3389 --device /dev/fuse --tmpfs /run --cap-add SYS_ADMIN --security-opt seccomp=unconfined \
+          docker run -d --name gnome -p 23391:3389 --device /dev/fuse --tmpfs /run --cap-add SYS_ADMIN --security-opt seccomp=unconfined \
             --security-opt apparmor=unconfined rdp-mcp-test-gnome
       - run: cargo test --locked -- --include-ignored
+      - name: Show why GNOME failed
+        if: failure()
+        run: |
+          docker exec gnome journalctl --no-pager | grep -i -E "remote-desktop|fuse" | tail -50
+          sudo dmesg | grep -i denied | tail -20
 
   image:
     needs: test
