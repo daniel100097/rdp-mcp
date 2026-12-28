@@ -22,10 +22,30 @@ use tokio::{
 };
 
 use crate::{
+    clipboard::Clipboard,
     config::{Desktop, Protocol},
     keys::Key,
     session::{Button, CONNECT_TIMEOUT, Direction, Input, Rect, paint},
 };
+
+/// What fits into one packet of 1600 bytes, after the header and with a zero at the end. FreeRDP 3.34.2, which GNOME and
+/// KDE use, drops longer text and then stops the clipboard (FreeRDP#14538). Nothing tells the version of the desktop.
+const PART: usize = (1600 - 8) / 2 - 1;
+
+/// Splits text for the clipboard into parts that every desktop takes.
+pub fn split(text: &str) -> Vec<&str> {
+    let (mut parts, mut start, mut length) = (vec![], 0, 0);
+    for (i, c) in text.char_indices() {
+        let size = if c == '\n' { 2 } else { c.len_utf16() }; // a line break can become CR LF
+        if length + size > PART {
+            parts.push(&text[start..i]);
+            (start, length) = (i, 0);
+        }
+        length += size;
+    }
+    parts.push(&text[start..]);
+    parts
+}
 
 pub async fn run(p: Desktop, frame: watch::Sender<RgbImage>, mut input: mpsc::Receiver<Input>) -> Result<()> {
     // NLA proves to us that the server knows the password, plain TLS does not. So never offer both,
@@ -55,6 +75,8 @@ pub async fn run(p: Desktop, frame: watch::Sender<RgbImage>, mut input: mpsc::Re
     let (output, mut events) = output_channel(64);
     let client = RdpClient::new(config.build()?, output).with_desktop_updates();
     let sender = client.input_sender();
+    let clipboard = Clipboard::new(sender.clone());
+    let client = client.with_cliprdr_backend_factory(Box::new(clipboard.clone()));
     // The client is not Send, so it cannot be a task on the shared runtime.
     let runtime = Builder::new_current_thread().enable_all().build()?;
     thread::spawn(move || runtime.block_on(client.run()));
@@ -86,7 +108,8 @@ pub async fn run(p: Desktop, frame: watch::Sender<RgbImage>, mut input: mpsc::Re
     let forward_input = async {
         let mut state = Database::new();
         while let Some(event) = input.recv().await {
-            let mut event = RdpInputEvent::FastPath(state.apply([operation(event)]));
+            let Some(operation) = operation(event, &clipboard) else { continue };
+            let mut event = RdpInputEvent::FastPath(state.apply([operation]));
             while let Err(TrySendError::Full(rejected)) = sender.try_send(event) {
                 event = rejected;
                 sleep(Duration::from_millis(5)).await;
@@ -107,9 +130,10 @@ impl Drop for CloseOnDrop {
     }
 }
 
-fn operation(input: Input) -> Operation {
+/// What to send as input. The clipboard has its own way to the desktop.
+fn operation(input: Input, clipboard: &Clipboard) -> Option<Operation> {
     let wheel = |is_vertical, rotation_units| Operation::WheelRotations(WheelRotations { is_vertical, rotation_units });
-    match input {
+    Some(match input {
         Input::Move(x, y) => Operation::MouseMove(MousePosition { x, y }),
         Input::Button(button, down) => {
             let button = match button {
@@ -127,5 +151,29 @@ fn operation(input: Input) -> Operation {
         Input::Key(Key::Char(c), false) => Operation::UnicodeKeyReleased(c),
         Input::Key(Key::Physical { scancode, .. }, true) => Operation::KeyPressed(Scancode::from_u16(scancode)),
         Input::Key(Key::Physical { scancode, .. }, false) => Operation::KeyReleased(Scancode::from_u16(scancode)),
+        Input::Copy(copied) => {
+            clipboard.set(copied);
+            return None;
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parts() {
+        let lengths = |text: &str| {
+            let parts = split(text);
+            assert_eq!(parts.concat(), text);
+            parts.iter().map(|part| part.chars().count()).collect::<Vec<_>>()
+        };
+        assert_eq!(lengths(""), [0]);
+        assert_eq!(lengths(&"ä".repeat(795)), [795]);
+        assert_eq!(lengths(&"ä".repeat(1600)), [795, 795, 10]);
+        // These take two characters each.
+        assert_eq!(lengths(&"\n".repeat(400)), [397, 3]);
+        assert_eq!(lengths(&"😀".repeat(400)), [397, 3]);
     }
 }

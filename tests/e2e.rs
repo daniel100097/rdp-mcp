@@ -3,7 +3,7 @@
 //! docker build -t rdp-mcp-test-desktop tests/desktop
 //! docker run -d --rm -p 23389:3389 -p 23390:3390 -p 25900:5900 -p 26080:6080 rdp-mcp-test-desktop
 //! docker build -t rdp-mcp-test-gnome -f tests/gnome/Dockerfile tests/desktop
-//! docker run -d --rm -p 23391:3389 --tmpfs /run --cap-add SYS_ADMIN --security-opt seccomp=unconfined \
+//! docker run -d --rm -p 23391:3389 --device /dev/fuse --tmpfs /run --cap-add SYS_ADMIN --security-opt seccomp=unconfined \
 //!   --security-opt apparmor=unconfined rdp-mcp-test-gnome
 //! cargo test -- --ignored
 
@@ -25,6 +25,7 @@ use serde_json::{Value, json};
 const MAGENTA: [u8; 3] = [255, 0, 255];
 const CYAN: [u8; 3] = [0, 255, 255];
 const GREEN: [u8; 3] = [0, 255, 0];
+const YELLOW: [u8; 3] = [255, 255, 0];
 const BLUE: [u8; 3] = [0, 0, 255];
 const WHITE: [u8; 3] = [255, 255, 255];
 
@@ -113,9 +114,13 @@ impl Agent {
         Self { client: ().serve(TokioChildProcess::new(command).unwrap()).await.unwrap(), server: None }
     }
 
-    async fn call(&self, tool: &'static str, args: Value) -> Vec<Value> {
+    async fn try_call(&self, tool: &'static str, args: Value) -> Value {
         let request = CallToolRequestParams::new(tool).with_arguments(args.as_object().unwrap().clone());
-        let result = serde_json::to_value(self.client.call_tool(request).await.unwrap()).unwrap();
+        serde_json::to_value(self.client.call_tool(request).await.unwrap()).unwrap()
+    }
+
+    async fn call(&self, tool: &'static str, args: Value) -> Vec<Value> {
+        let result = self.try_call(tool, args).await;
         assert_ne!(result["isError"], true, "{tool}: {result}");
         result["content"].as_array().unwrap().clone()
     }
@@ -127,6 +132,24 @@ impl Agent {
             self.call("key", json!({ "keys": key })).await;
         }
         self.call("key", json!({ "keys": "Return" })).await;
+    }
+
+    /// Pastes lines into the terminal, which turns yellow if every byte arrives. `end` is at the end of each line.
+    async fn paste(&self, lines: u32, end: &str) {
+        let check = format!(
+            "green() {{ printf '\\e]11;#00ff00\\a'; }}; stty -echo; head -n {lines} > p; stty echo; [ \"$(<p)\" = \"$(seq {lines} | sed $'s/$/{}/')\" ] && printf '\\e]11;#ffff00\\a'\n",
+            escape(end)
+        );
+        self.call("type", json!({ "text": check })).await;
+        let text: String = (1..=lines).map(|i| format!("{i}{end}\n")).collect();
+        self.call("paste", json!({ "text": text, "keys": "ctrl+shift+v" })).await;
+        self.wait_for("pasting", |image| filled(image, YELLOW)).await;
+
+        // The longest text that is not split, and it is there before the next key.
+        let command = format!("{:a<795}", "green #");
+        self.call("paste", json!({ "text": command, "keys": "ctrl+shift+v" })).await;
+        self.call("key", json!({ "keys": "Return" })).await;
+        self.wait_for("pasting a command", |image| filled(image, GREEN)).await;
     }
 
     /// Looks at the screen until `done`, because some servers take seconds to start or to work through the input.
@@ -172,6 +195,11 @@ fn find(image: &RgbImage, color: [u8; 3]) -> (usize, u32, u32) {
     (hits.len(), hits.iter().map(|h| h.0).sum::<u32>() / n, hits.iter().map(|h| h.1).sum::<u32>() / n)
 }
 
+/// The bytes of `text` for `$''` in bash.
+fn escape(text: &str) -> String {
+    text.bytes().map(|b| format!("\\x{b:02x}")).collect()
+}
+
 fn filled(image: &RgbImage, color: [u8; 3]) -> bool {
     find(image, color).0 > (image.width() * image.height() / 2) as usize
 }
@@ -198,10 +226,26 @@ async fn drive(login: Login, protocol: &str, port: &str, size: (u32, u32), text:
     agent.enter("sleep 1000").await;
     agent.call("key", json!({ "keys": "ctrl+c" })).await;
 
-    let bytes: String = text.bytes().map(|b| format!("\\x{b:02x}")).collect();
-    let check = format!("clear; [ '{text}' = $'{bytes}' ] && printf '\\e]11;#00ff00\\a'\n");
+    let check = format!("clear; [ '{text}' = $'{}' ] && printf '\\e]11;#00ff00\\a'\n", escape(text));
     agent.call("type", json!({ "text": check })).await;
     agent.wait_for("typing", |image| filled(image, GREEN)).await;
+
+    let error = agent.try_call("type", json!({ "text": "ä".repeat(501) })).await;
+    assert!(error.to_string().contains("Use paste"), "{error}");
+
+    if port == SHADOW {
+        let error = agent.try_call("paste", json!({ "text": "a" })).await;
+        assert!(error.to_string().contains("does not share its clipboard"), "{error}");
+    } else if protocol.ends_with("vnc") {
+        agent.paste(20000, "~").await; // ASCII only
+    } else if gnome {
+        let error = agent.try_call("paste", json!({ "text": "a".repeat(25001) })).await;
+        assert!(error.to_string().contains("more than one call"), "{error}");
+        // In parts, which takes longer. GNOME with FreeRDP 3.34.2 turns backslashes and characters that are not ASCII into \u00e4.
+        agent.paste(2000, "~").await;
+    } else {
+        agent.paste(20000, " ä€").await;
+    }
 
     // Marks two terminal cells and turns blue if it is clicked, scrolled and dragged exactly there.
     agent.enter("mousecheck").await;

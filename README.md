@@ -67,12 +67,17 @@ Special characters have to be percent-encoded, for example `%26` for `&`, `%2B` 
 
 ## Tools
 
-`screenshot`, `zoom`, `click`, `move_mouse`, `drag`, `scroll`, `type`, `key`, `disconnect`
+`screenshot`, `zoom`, `click`, `move_mouse`, `drag`, `scroll`, `type`, `paste`, `key`, `disconnect`
 
 - Coordinates are pixels of the screenshot, whose size comes with every image. Desktops larger than 1280 pixels are scaled down, because models scale bigger images themselves and then click in the wrong place. The server converts the coordinates back.
 - `zoom` shows a part of the screen enlarged and in the full resolution of the desktop, for small text.
 - The connection opens on first use and closes after 10 minutes without a call.
+- `type` takes up to 500 characters, because longer text can take more time than agents wait for a tool. `paste` is for everything else.
 - `type` sends text and leaves it to the server to find the keys, so it does not depend on the layout. With `RDP_KEYBOARD` it presses the keys itself and refuses text with characters that the layout does not have.
+- `paste` puts text into the clipboard of the desktop and presses ctrl+v, or other keys if the program needs them.
+  - `rdp`: up to 25000 characters. Text longer than 795 is pasted in parts, one after the other, because of [a bug](https://github.com/FreeRDP/FreeRDP/issues/14538) in FreeRDP 3.34.2, which GNOME and KDE use on Fedora 45. Each part takes about a second.
+  - `rdp-tls`: any length, at once.
+  - `vnc`: up to 256 KiB, at once, only ASCII.
 - Shortcuts use the layout of `RDP_KEYBOARD`, or US without it. RDP sessions are opened with the same.
 
 ## Fedora and other GNOME or KDE desktops
@@ -111,7 +116,9 @@ With Plasma's on-screen keyboard, which Fedora turns on, capitals and symbols ar
 
 - xrdp 0.9 (Debian 12, Ubuntu 22.04 and 24.04) cannot be used until [IronRDP#2910](https://github.com/Devolutions/IronRDP/pull/2910) is released. xrdp 0.10 works.
 - xrdp and GNOME drop typed characters that are not on the keyboard layout of the session, such as `ä` on a US layout.
-- No clipboard, files, sound or multiple monitors.
+- GNOME with FreeRDP 3.34.2 changes what is pasted, no matter with which client: a backslash becomes `\u005c` and `ä` becomes `\u00e4`.
+- FreeRDP's shadow server has no clipboard, so `paste` does not work there.
+- `paste` only goes to the desktop, nothing can be copied from it. No files, sound or multiple monitors.
 
 ## Development
 
@@ -119,7 +126,7 @@ With Plasma's on-screen keyboard, which Fedora turns on, capitals and symbols ar
 docker build -t rdp-mcp-test-desktop tests/desktop
 docker run -d --rm -p 23389:3389 -p 23390:3390 -p 25900:5900 -p 26080:6080 rdp-mcp-test-desktop
 docker build -t rdp-mcp-test-gnome -f tests/gnome/Dockerfile tests/desktop
-docker run -d --rm -p 23391:3389 --tmpfs /run --cap-add SYS_ADMIN --security-opt seccomp=unconfined \
+docker run -d --rm -p 23391:3389 --device /dev/fuse --tmpfs /run --cap-add SYS_ADMIN --security-opt seccomp=unconfined \
   --security-opt apparmor=unconfined rdp-mcp-test-gnome
 cargo test -- --include-ignored
 ```

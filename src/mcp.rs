@@ -20,12 +20,18 @@ use tokio::{
 };
 
 use crate::{
-    config::Desktop,
+    config::{Desktop, Protocol},
     keys::{self, Keyboard, parse_combo},
+    rdp,
     session::{self, Session},
+    vnc,
 };
 
 const IDLE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// Agents give up on calls after about a minute. With a keyboard layout, each change to capitals or symbols takes 0.4 s.
+const MAX_TYPED: usize = 500;
+/// The same where text is pasted in parts, which take about 1 s each.
+const MAX_PASTED: usize = 25_000;
 
 struct Open {
     session: Session,
@@ -166,7 +172,16 @@ struct Scroll {
 
 #[derive(Deserialize, JsonSchema)]
 struct Type {
+    #[schemars(length(max = MAX_TYPED))]
     text: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct Paste {
+    text: String,
+    /// What the focused program pastes with, e.g. "ctrl+shift+v" in most terminals or "cmd+v" on a Mac
+    #[serde(default = "ctrl_v")]
+    keys: String,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -181,6 +196,10 @@ fn one() -> u8 {
 
 fn three() -> u8 {
     3
+}
+
+fn ctrl_v() -> String {
+    "ctrl+v".into()
 }
 
 /// Shown to the agent as a failed tool call.
@@ -279,23 +298,53 @@ impl App {
 
     #[tool(
         name = "type",
-        description = "Type text into the focused window. A line break presses Return. If capitals or symbols come out wrong, the user has to turn off KDE's on-screen keyboard or set the keyboard option of rdp-mcp."
+        description = "Type text into the focused window. A line break presses Return. Only for up to 500 characters, use paste for more. If capitals or symbols come out wrong, the user has to turn off KDE's on-screen keyboard or set the keyboard option of rdp-mcp."
     )]
     async fn type_text(&self, Parameters(p): Parameters<Type>) -> Reply {
+        if p.text.chars().count() > MAX_TYPED {
+            return Err(format!(
+                "nothing was typed, because the text is longer than {MAX_TYPED} characters. Use paste, or type it in parts if that does not work"
+            ));
+        }
         let chords = keys::typing(&p.text, self.keyboard())?;
         done(self.session().await?.type_keys(&chords).await)
     }
 
+    #[tool(
+        description = "Paste text into the focused window, much faster than typing it. Replaces what is in the clipboard of the desktop."
+    )]
+    async fn paste(&self, Parameters(p): Parameters<Paste>) -> Reply {
+        let keys = parse_combo(&p.keys, self.keyboard().unwrap_or_default())?;
+        let text = p.text.replace("\r\n", "\n");
+        let parts = if self.desktop.is_vnc() {
+            vnc::check_clipboard(&text)?;
+            vec![text.as_str()]
+        } else if self.desktop.protocol == Protocol::Rdp {
+            if text.chars().count() > MAX_PASTED {
+                return Err(format!(
+                    "nothing was pasted: the text is longer than {MAX_PASTED} characters, paste it with more than one call"
+                ));
+            }
+            rdp::split(&text)
+        } else {
+            vec![text.as_str()]
+        };
+        let session = self.session().await?;
+        let mut pasted = 0;
+        for part in parts {
+            session.paste(part, &keys).await.map_err(|e| match pasted {
+                0 => format!("nothing was pasted: {e:#}"),
+                _ => format!("only the first {pasted} characters were pasted: {e:#}"),
+            })?;
+            pasted += part.chars().count();
+        }
+        Ok("ok".into())
+    }
+
     #[tool(description = "Press a key or key combination")]
     async fn key(&self, Parameters(p): Parameters<PressKey>) -> Reply {
-        let mut keys = parse_combo(&p.keys, self.keyboard().unwrap_or_default())?;
-        let session = self.session().await?;
-        let press = async {
-            session.keys(&keys, true).await?;
-            keys.reverse();
-            session.keys(&keys, false).await
-        };
-        done(press.await)
+        let keys = parse_combo(&p.keys, self.keyboard().unwrap_or_default())?;
+        done(self.session().await?.press(&keys).await)
     }
 
     #[tool(
