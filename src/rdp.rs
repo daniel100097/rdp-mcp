@@ -9,7 +9,7 @@ use ironrdp::{
         rdp::{RdpClient, RdpInputEvent, RdpInputSender, RdpOutputEvent},
     },
     input::{Database, MouseButton, MousePosition, Operation, Scancode, WheelRotations},
-    pdu::rdp::capability_sets::MajorPlatformType,
+    pdu::{geometry::Rectangle, rdp::capability_sets::MajorPlatformType},
 };
 use tokio::{
     runtime::Builder,
@@ -33,17 +33,20 @@ use crate::{
 const PART: usize = (1600 - 8) / 2 - 1;
 
 /// Splits text for the clipboard into parts that every desktop takes.
-pub fn split(text: &str) -> Vec<&str> {
-    let (mut parts, mut start, mut length) = (vec![], 0, 0);
-    for (i, c) in text.char_indices() {
-        let size = if c == '\n' { 2 } else { c.len_utf16() }; // a line break can become CR LF
-        if length + size > PART {
-            parts.push(&text[start..i]);
-            (start, length) = (i, 0);
-        }
-        length += size;
+pub fn split(mut text: &str) -> Vec<&str> {
+    let mut parts = vec![];
+    loop {
+        let mut left = PART;
+        let end = text.char_indices().find(|&(_, c)| {
+            let size = if c == '\n' { 2 } else { c.len_utf16() }; // a line break can become CR LF
+            left.checked_sub(size).map(|rest| left = rest).is_none()
+        });
+        let Some((end, _)) = end else { break };
+        let (part, rest) = text.split_at(end);
+        parts.push(part);
+        text = rest;
     }
-    parts.push(&text[start..]);
+    parts.push(text);
     parts
 }
 
@@ -88,7 +91,7 @@ pub async fn run(p: Desktop, frame: watch::Sender<RgbImage>, mut input: mpsc::Re
                 RdpOutputEvent::DesktopUpdate(update) => {
                     frame.send_if_modified(|image| {
                         let region = update.region();
-                        let rect = Rect { x: region.left, y: region.top, width: region.right - region.left + 1 };
+                        let rect = Rect { x: region.left, y: region.top, width: region.width() };
                         let pixels = update.buffer().iter().map(|p| {
                             let [_, r, g, b] = p.to_be_bytes();
                             [r, g, b]

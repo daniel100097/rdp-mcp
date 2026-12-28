@@ -60,7 +60,7 @@ fn read_link(link: &str) -> Result<(Vec<Url>, String)> {
     // What comes after the # wins. A plus is not a space there.
     let options = [page.query(), page.fragment()].map(Option::unwrap_or_default).join("&").replace('+', "%2B");
     let options: HashMap<_, _> = form_urlencoded::parse(options.as_bytes()).collect();
-    let option = |name| options.get(name).map(|value| value.as_ref()).filter(|value| !value.is_empty());
+    let option = |name| options.get(name).map(AsRef::as_ref).filter(|value| !value.is_empty());
 
     let mut base = page.clone();
     let mut encrypt = page.scheme() == "https";
@@ -97,7 +97,7 @@ async fn websocket(url: &Url) -> Result<DuplexStream> {
                 },
                 length = bytes.read(&mut buffer) => match length? {
                     0 => return anyhow::Ok(()),
-                    length => socket.send(Message::binary(buffer[..length].to_vec())).await?,
+                    length => socket.send(Message::binary(buffer.get(..length).unwrap_or_default().to_vec())).await?,
                 },
             }
         }

@@ -3,7 +3,7 @@
 use clap::ValueEnum;
 use serde::Deserialize;
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Key {
     /// Text, independent of any keyboard layout.
     Char(char),
@@ -14,17 +14,21 @@ pub enum Key {
 impl Key {
     pub fn keysym(self) -> u32 {
         match self {
-            Key::Physical { keysym, .. } => keysym,
+            Self::Physical { keysym, .. } => keysym,
             // Latin-1 keysyms equal the code point, everything else is offset.
-            Key::Char(c) if (c as u32) < 0x100 => c as u32,
-            Key::Char(c) => 0x0100_0000 + c as u32,
+            Self::Char(c @ ..='\u{FF}') => u32::from(c),
+            Self::Char(c) => 0x0100_0000 | u32::from(c),
         }
     }
 
-    pub fn is_modifier(self) -> bool {
-        matches!(self, Key::Physical { keysym: 0xFFE1..=0xFFEE | 0xFE03, .. })
+    pub const fn is_modifier(self) -> bool {
+        matches!(self, Self::Physical { keysym: 0xFFE1..=0xFFEE | 0xFE03, .. })
     }
 }
+
+const RETURN: Key = Key::Physical { keysym: 0xFF0D, scancode: 0x1C };
+const TAB: Key = Key::Physical { keysym: 0xFF09, scancode: 0x0F };
+const SPACE: Key = Key::Physical { keysym: 0x20, scancode: 0x39 };
 
 /// The keyboard layout of an RDP desktop, for pressing the keys that a person would press.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash, Debug, Deserialize, ValueEnum)]
@@ -55,25 +59,25 @@ const DE: &[Row] = &[
 
 impl Keyboard {
     /// The number that RDP knows the layout by.
-    pub fn id(self) -> u32 {
+    pub const fn id(self) -> u32 {
         match self {
-            Keyboard::Us => 0x409,
-            Keyboard::De => 0x407,
+            Self::Us => 0x409,
+            Self::De => 0x407,
         }
     }
 
     /// The keys to hold for `c`, in order.
     fn chord(self, c: char) -> Option<Vec<Key>> {
         if c == ' ' {
-            return Some(vec![named("space")?]); // a gap in the rows
+            return Some(vec![SPACE]); // a gap in the rows
         }
         let rows = match self {
-            Keyboard::Us => US,
-            Keyboard::De => DE,
+            Self::Us => US,
+            Self::De => DE,
         };
         rows.iter().find_map(|(first, levels)| {
             levels.iter().zip([None, Some("shift"), Some("altgr")]).find_map(|(level, modifier)| {
-                let scancode = first + level.chars().position(|key| key == c)? as u16;
+                let (scancode, _) = (*first..).zip(level.chars()).find(|&(_, key)| key == c)?;
                 let key = Key::Physical { keysym: Key::Char(c).keysym(), scancode };
                 Some(modifier.and_then(named).into_iter().chain([key]).collect())
             })
@@ -82,7 +86,7 @@ impl Keyboard {
 
     /// Whether the key for `c` waits for the next one, to put an accent on it.
     fn is_dead(self, c: char) -> bool {
-        self == Keyboard::De && matches!(c, '^' | '`')
+        self == Self::De && matches!(c, '^' | '`')
     }
 }
 
@@ -96,15 +100,15 @@ pub fn typing(text: &str, keyboard: Option<Keyboard>) -> Result<Vec<Vec<Key>>, S
             chords.push(vec![]); // KDE inserts the accent before letters that the program is still busy with
         }
         chords.push(match (c, keyboard) {
-            ('\n', _) => vec![named("return").unwrap()],
-            ('\t', _) => vec![named("tab").unwrap()],
+            ('\n', _) => vec![RETURN],
+            ('\t', _) => vec![TAB],
             (c, None) => vec![Key::Char(c)],
             (c, Some(keyboard)) => keyboard
                 .chord(c)
                 .ok_or_else(|| format!("nothing was typed, because the {keyboard:?} keyboard has no {c:?}"))?,
         });
         if is_dead {
-            chords.push(vec![named("space").unwrap()]);
+            chords.push(vec![SPACE]);
         }
     }
     Ok(chords)
@@ -136,11 +140,11 @@ fn named(name: &str) -> Option<Key> {
         "alt" | "alt_l" | "option" => (0xFFE9, 0x38),
         "altgr" | "alt_r" | "iso_level3_shift" => (0xFE03, 0xE038),
         "super" | "super_l" | "win" | "windows" | "meta" | "cmd" => (0xFFEB, 0xE05B),
-        "return" | "enter" => (0xFF0D, 0x1C),
+        "return" | "enter" => return Some(RETURN),
         "escape" | "esc" => (0xFF1B, 0x01),
-        "tab" => (0xFF09, 0x0F),
+        "tab" => return Some(TAB),
         "backspace" => (0xFF08, 0x0E),
-        "space" => (0x20, 0x39),
+        "space" => return Some(SPACE),
         "delete" | "del" => (0xFFFF, 0xE053),
         "insert" => (0xFF63, 0xE052),
         "home" => (0xFF50, 0xE047),
@@ -154,20 +158,17 @@ fn named(name: &str) -> Option<Key> {
         "caps_lock" | "capslock" => (0xFFE5, 0x3A),
         "print" | "printscreen" => (0xFF61, 0xE037),
         "menu" => (0xFF67, 0xE05D),
-        "plus" => ('+' as u32, 0x4E), // keypad, so it needs no shift
+        "plus" => (u32::from('+'), 0x4E), // keypad, so it needs no shift
         _ => return function_key(name),
     };
     Some(Key::Physical { keysym, scancode })
 }
 
 fn function_key(name: &str) -> Option<Key> {
-    let n: u16 = name.strip_prefix('f')?.parse().ok()?;
-    let scancode = match n {
-        1..=10 => 0x3B + n - 1,
-        11 | 12 => 0x57 + n - 11,
-        _ => return None,
-    };
-    Some(Key::Physical { keysym: 0xFFBE + n as u32 - 1, scancode })
+    let n: usize = name.strip_prefix('f')?.parse().ok()?;
+    let scancodes = (0x3B..=0x44).chain([0x57, 0x58]);
+    let (keysym, scancode) = (0xFFBE..).zip(scancodes).nth(n.checked_sub(1)?)?;
+    Some(Key::Physical { keysym, scancode })
 }
 
 #[cfg(test)]
@@ -176,7 +177,6 @@ mod tests {
 
     const SHIFT: Key = Key::Physical { keysym: 0xFFE1, scancode: 0x2A };
     const ALTGR: Key = Key::Physical { keysym: 0xFE03, scancode: 0xE038 };
-    const SPACE: Key = Key::Physical { keysym: 0x20, scancode: 0x39 };
 
     fn key(keysym: u32, scancode: u16) -> Key {
         Key::Physical { keysym, scancode }
@@ -185,20 +185,20 @@ mod tests {
     #[test]
     fn combos() {
         let us = |combo| parse_combo(combo, Keyboard::Us);
-        assert_eq!(us("ctrl+c"), Ok(vec![key(0xFFE3, 0x1D), key('c' as u32, 0x2E)]));
+        assert_eq!(us("ctrl+c"), Ok(vec![key(0xFFE3, 0x1D), key(u32::from('c'), 0x2E)]));
         assert_eq!(us("Alt+F4"), Ok(vec![key(0xFFE9, 0x38), key(0xFFC1, 0x3E)]));
         assert_eq!(us("F12"), Ok(vec![key(0xFFC9, 0x58)]));
-        assert_eq!(us("/"), Ok(vec![key('/' as u32, 0x35)]));
-        assert_eq!(us("minus"), Ok(vec![key('-' as u32, 0x0C)]));
+        assert_eq!(us("/"), Ok(vec![key(u32::from('/'), 0x35)]));
+        assert_eq!(us("minus"), Ok(vec![key(u32::from('-'), 0x0C)]));
         assert!(us("ctrl+").is_err());
         assert!(us("nope").is_err());
         let modifiers =
             us("ctrl+shift+alt+altgr+super+a+F1+Return").unwrap().iter().filter(|key| key.is_modifier()).count();
         assert_eq!(modifiers, 5);
         let de = |combo| parse_combo(combo, Keyboard::De);
-        assert_eq!(de("ctrl+z"), Ok(vec![key(0xFFE3, 0x1D), key('z' as u32, 0x15)]));
-        assert_eq!(de("minus"), Ok(vec![key('-' as u32, 0x35)]));
-        assert_eq!(de("/"), Ok(vec![SHIFT, key('/' as u32, 0x08)]));
+        assert_eq!(de("ctrl+z"), Ok(vec![key(0xFFE3, 0x1D), key(u32::from('z'), 0x15)]));
+        assert_eq!(de("minus"), Ok(vec![key(u32::from('-'), 0x35)]));
+        assert_eq!(de("/"), Ok(vec![SHIFT, key(u32::from('/'), 0x08)]));
     }
 
     #[test]
@@ -211,14 +211,14 @@ mod tests {
         assert_eq!(Key::Char('€').keysym(), 0x0100_20AC);
 
         let de = |text| typing(text, Some(Keyboard::De));
-        assert_eq!(de("7/"), Ok(vec![vec![key('7' as u32, 0x08)], vec![SHIFT, key('/' as u32, 0x08)]]));
+        assert_eq!(de("7/"), Ok(vec![vec![key(u32::from('7'), 0x08)], vec![SHIFT, key(u32::from('/'), 0x08)]]));
         assert_eq!(
             de("\\ ^"),
             Ok(vec![
-                vec![ALTGR, key('\\' as u32, 0x0C)],
+                vec![ALTGR, key(u32::from('\\'), 0x0C)],
                 vec![SPACE],
                 vec![],
-                vec![key('^' as u32, 0x29)],
+                vec![key(u32::from('^'), 0x29)],
                 vec![SPACE]
             ])
         );

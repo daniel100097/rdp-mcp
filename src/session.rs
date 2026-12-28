@@ -28,14 +28,14 @@ const MODIFIER_STEP: Duration = Duration::from_millis(200);
 /// How long the desktop may take to accept text for its clipboard, and then a program to paste it.
 const PASTE_TIMEOUT: Duration = Duration::from_secs(5);
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Button {
     Left,
     Middle,
     Right,
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Direction {
     Up,
     Down,
@@ -122,10 +122,10 @@ impl Session {
         ensure!(width > 0 && height > 0, "width and height must not be 0");
         self.settle().await;
         let scale = self.scale();
-        let [left, top, width, height] = [x, y, width, height].map(|v| (v as f64 * scale) as u32);
+        let [left, top, width, height] = [x, y, width, height].map(|v| whole(f64::from(v) * scale));
         let part = imageops::crop_imm(&*self.frame.borrow(), left, top, width, height).to_image();
-        let zoom = (MAX_EDGE as f64 / part.width().max(part.height()) as f64).min(MAX_ZOOM);
-        let [width, height] = [part.width(), part.height()].map(|v| (v as f64 * zoom).round().max(1.0) as u32);
+        let zoom = (f64::from(MAX_EDGE) / f64::from(part.width().max(part.height()))).min(MAX_ZOOM);
+        let [width, height] = [part.width(), part.height()].map(|v| whole((f64::from(v) * zoom).round()).max(1));
         let part = imageops::resize(&part, width, height, FilterType::CatmullRom);
         let step = 1.0 / (zoom * scale);
         let caption = format!(
@@ -138,29 +138,29 @@ impl Session {
     async fn settle(&mut self) {
         self.frame.mark_unchanged();
         let settled =
-            async { while let Ok(Ok(())) = timeout(Duration::from_millis(300), self.frame.changed()).await {} };
+            async { while matches!(timeout(Duration::from_millis(300), self.frame.changed()).await, Ok(Ok(()))) {} };
         let _ = timeout(Duration::from_secs(3), settled).await;
     }
 
     /// How many desktop pixels one screenshot pixel covers.
     fn scale(&self) -> f64 {
         let (width, height) = self.frame.borrow().dimensions();
-        (width.max(height) as f64 / MAX_EDGE as f64).max(1.0)
+        (f64::from(width.max(height)) / f64::from(MAX_EDGE)).max(1.0)
     }
 
     /// Screenshot size, which is the coordinate system of all input.
     fn size(&self) -> (u32, u32) {
         let (width, height) = self.frame.borrow().dimensions();
         let scale = self.scale();
-        ((width as f64 / scale).round() as u32, (height as f64 / scale).round() as u32)
+        (whole((f64::from(width) / scale).round()), whole((f64::from(height) / scale).round()))
     }
 
     /// Turns a position on the screenshot into one on the desktop.
     pub fn locate(&self, x: u32, y: u32) -> Result<(u16, u16)> {
         let (width, height) = self.size();
         ensure!(x < width && y < height, "({x}, {y}) is outside the {width}x{height} screen");
-        let desktop = |v: u32| ((v as f64 + 0.5) * self.scale()) as u16;
-        Ok((desktop(x), desktop(y)))
+        let desktop = |v| u16::try_from(whole((f64::from(v) + 0.5) * self.scale()));
+        Ok((desktop(x)?, desktop(y)?))
     }
 
     pub async fn move_to(&self, x: u32, y: u32) -> Result<()> {
@@ -178,7 +178,7 @@ impl Session {
 
     pub async fn keys(&self, keys: &[Key], down: bool) -> Result<()> {
         for &key in keys {
-            self.input.send(Input::Key(key, down)).await.map_err(|_| closed())?;
+            self.queue(Input::Key(key, down)).await?;
             sleep(if key.is_modifier() { MODIFIER_STEP } else { STEP }).await;
         }
         Ok(())
@@ -194,7 +194,7 @@ impl Session {
     /// Puts `text` into the clipboard and presses `keys` to paste it.
     pub async fn paste(&self, text: &str, keys: &[Key]) -> Result<()> {
         let (progress, mut steps) = mpsc::unbounded_channel();
-        self.input.send(Input::Copy(Copied { text: text.into(), progress })).await.map_err(|_| closed())?;
+        self.queue(Input::Copy(Copied { text: text.into(), progress })).await?;
         match timeout(PASTE_TIMEOUT, steps.recv()).await {
             Ok(Some(())) => {}
             _ if self.is_closed() => return Err(closed()),
@@ -227,7 +227,7 @@ impl Session {
                 held = modifiers;
             }
             for down in [true, false] {
-                self.input.send(Input::Key(key, down)).await.map_err(|_| closed())?;
+                self.queue(Input::Key(key, down)).await?;
             }
             sleep(Duration::from_millis(5)).await;
         }
@@ -235,10 +235,25 @@ impl Session {
     }
 
     async fn send(&self, input: Input) -> Result<()> {
-        self.input.send(input).await.map_err(|_| closed())?;
+        self.queue(input).await?;
         sleep(STEP).await;
         Ok(())
     }
+
+    async fn queue(&self, input: Input) -> Result<()> {
+        self.input.send(input).await.ok().ok_or_else(closed)
+    }
+}
+
+/// The part of `value` before the decimal point. Ends at the limits of u32.
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "there is no other conversion from f64"
+)]
+pub const fn whole(value: f64) -> u32 {
+    value as u32
 }
 
 fn png(image: &RgbImage) -> Result<Vec<u8>> {
@@ -251,6 +266,7 @@ fn closed() -> anyhow::Error {
     anyhow!("the connection was closed, call the tool again to reconnect")
 }
 
+#[derive(Clone, Copy)]
 pub struct Rect {
     pub x: u16,
     pub y: u16,
@@ -259,18 +275,20 @@ pub struct Rect {
 
 /// Draws row-major `pixels` into `rect`, resizing the picture first if the desktop size changed.
 /// Returns whether that changed anything, because some servers keep sending the same picture.
-pub fn paint(image: &mut RgbImage, size: (u16, u16), rect: Rect, pixels: impl Iterator<Item = [u8; 3]>) -> bool {
+pub fn paint(image: &mut RgbImage, size: (u16, u16), rect: Rect, mut pixels: impl Iterator<Item = [u8; 3]>) -> bool {
     let size = (size.0.into(), size.1.into());
     let mut changed = image.dimensions() != size;
     if changed {
         *image = RgbImage::new(size.0, size.1);
     }
-    let width = u32::from(rect.width).max(1);
-    for (i, pixel) in (0..).zip(pixels) {
-        if let Some(target) = image.get_pixel_mut_checked(u32::from(rect.x) + i % width, u32::from(rect.y) + i / width)
-        {
-            changed |= target.0 != pixel;
-            *target = Rgb(pixel);
+    let width = usize::from(rect.width).max(1);
+    for y in rect.y.into().. {
+        for x in (rect.x.into()..).take(width) {
+            let Some(pixel) = pixels.next() else { return changed };
+            if let Some(target) = image.get_pixel_mut_checked(x, y) {
+                changed |= target.0 != pixel;
+                *target = Rgb(pixel);
+            }
         }
     }
     changed

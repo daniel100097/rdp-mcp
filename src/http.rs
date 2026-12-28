@@ -1,10 +1,6 @@
 //! MCP over HTTP. Every request brings the desktop and its login in the query, so there is nothing here to protect.
 
-use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result};
 use axum::{
@@ -16,7 +12,7 @@ use axum::{
 use rmcp::transport::streamable_http_server::{
     StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
 };
-use tokio::{net::TcpListener, time::sleep};
+use tokio::{net::TcpListener, sync::Mutex, time::sleep};
 
 use crate::{config::Desktop, mcp::App};
 
@@ -31,14 +27,14 @@ pub async fn serve(listen: &str) -> Result<()> {
     tokio::spawn(async move {
         loop {
             sleep(Duration::from_secs(30)).await;
-            apps.lock().unwrap().retain(|_, app| !app.close_if_idle());
+            apps.lock().await.retain(|_, app| !app.close_if_idle());
         }
     });
     Ok(axum::serve(listener, router).await?)
 }
 
 async fn handle(State(apps): State<Apps>, Query(desktop): Query<Desktop>, request: Request) -> Response {
-    let app = apps.lock().unwrap().entry(desktop.clone()).or_insert_with(|| App::new(desktop)).clone();
+    let app = apps.lock().await.entry(desktop.clone()).or_insert_with(|| App::new(desktop)).clone();
     let config = StreamableHttpServerConfig::default()
         .with_legacy_session_mode(false)
         .with_json_response(true)

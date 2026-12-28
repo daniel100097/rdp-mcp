@@ -1,11 +1,15 @@
 //! Drives real desktops through the real binary, seeing only what an agent sees. Needs the test desktops:
 //!
+//! ```sh
 //! docker build -t rdp-mcp-test-desktop tests/desktop
 //! docker run -d --rm -p 23389:3389 -p 23390:3390 -p 25900:5900 -p 26080:6080 rdp-mcp-test-desktop
 //! docker build -t rdp-mcp-test-gnome -f tests/gnome/Dockerfile tests/desktop
 //! docker run -d --rm -p 23391:3389 --device /dev/fuse --tmpfs /run --cap-add SYS_ADMIN --security-opt seccomp=unconfined \
 //!   --security-opt apparmor=unconfined rdp-mcp-test-gnome
 //! cargo test -- --ignored
+//! ```
+
+#![expect(clippy::arithmetic_side_effects, reason = "a test may panic")]
 
 use std::{
     io::{BufRead, BufReader},
@@ -66,7 +70,7 @@ impl Server {
             .spawn()
             .unwrap();
         let mut log = BufReader::new(process.stderr.take().unwrap()).lines().map(Result::unwrap);
-        let url = log.find_map(|line| Some(line[line.find("http://")?..].to_owned())).unwrap();
+        let url = log.find_map(|line| Some(line.split_at(line.find("http://")?).1.to_owned())).unwrap();
         std::thread::spawn(move || log.for_each(|line| println!("{line}")));
         Self { process, url: format!("{url}/mcp") }
     }
@@ -80,16 +84,17 @@ impl Agent {
     async fn start(login: Login, protocol: &str, port: &str) -> Self {
         let user = if protocol == "vnc" { "" } else { "test" };
         let link = format!("http://127.0.0.1:{port}/vnc.html?autoconnect=true#password=test");
-        let mut options = vec![
-            ("host", "127.0.0.1"),
-            ("port", port),
-            ("protocol", protocol),
-            ("username", user),
-            ("password", "test"),
-        ];
-        if protocol == "novnc" {
-            options = vec![("host", &link)];
-        }
+        let mut options = if protocol == "novnc" {
+            vec![("host", link.as_str())]
+        } else {
+            vec![
+                ("host", "127.0.0.1"),
+                ("port", port),
+                ("protocol", protocol),
+                ("username", user),
+                ("password", "test"),
+            ]
+        };
         if port == SHADOW {
             options.push(("keyboard", "us"));
         }
@@ -135,13 +140,14 @@ impl Agent {
     }
 
     /// Pastes lines into the terminal, which turns yellow if every byte arrives. `end` is at the end of each line.
+    /// The file has the number of the shell in its name, because both VNC desktops share a folder.
     async fn paste(&self, lines: u32, end: &str) {
         let check = format!(
-            "green() {{ printf '\\e]11;#00ff00\\a'; }}; stty -echo; head -n {lines} > p; stty echo; [ \"$(<p)\" = \"$(seq {lines} | sed $'s/$/{}/')\" ] && printf '\\e]11;#ffff00\\a'\n",
+            "green() {{ printf '\\e]11;#00ff00\\a'; }}; stty -echo; head -n {lines} > p$$; stty echo; [ \"$(<p$$)\" = \"$(seq {lines} | sed $'s/$/{}/')\" ] && printf '\\e]11;#ffff00\\a'\n",
             escape(end)
         );
         self.call("type", json!({ "text": check })).await;
-        let text: String = (1..=lines).map(|i| format!("{i}{end}\n")).collect();
+        let text = (1..=lines).map(|i| format!("{i}{end}\n")).collect::<Vec<_>>().concat();
         self.call("paste", json!({ "text": text, "keys": "ctrl+shift+v" })).await;
         self.wait_for("pasting", |image| filled(image, YELLOW)).await;
 
@@ -188,20 +194,21 @@ impl Agent {
 }
 
 /// Number of pixels in about this color and their center.
-fn find(image: &RgbImage, color: [u8; 3]) -> (usize, u32, u32) {
+fn find(image: &RgbImage, color: [u8; 3]) -> (u32, u32, u32) {
     let close = |p: &image::Rgb<u8>| p.0.iter().zip(color).all(|(a, b)| a.abs_diff(b) < 60);
     let hits: Vec<_> = image.enumerate_pixels().filter(|(.., p)| close(p)).map(|(x, y, _)| (x, y)).collect();
-    let n = hits.len().max(1) as u32;
-    (hits.len(), hits.iter().map(|h| h.0).sum::<u32>() / n, hits.iter().map(|h| h.1).sum::<u32>() / n)
+    let count = u32::try_from(hits.len()).unwrap();
+    let n = count.max(1);
+    (count, hits.iter().map(|h| h.0).sum::<u32>() / n, hits.iter().map(|h| h.1).sum::<u32>() / n)
 }
 
 /// The bytes of `text` for `$''` in bash.
 fn escape(text: &str) -> String {
-    text.bytes().map(|b| format!("\\x{b:02x}")).collect()
+    text.bytes().map(|b| format!("\\x{b:02x}")).collect::<Vec<_>>().concat()
 }
 
 fn filled(image: &RgbImage, color: [u8; 3]) -> bool {
-    find(image, color).0 > (image.width() * image.height() / 2) as usize
+    find(image, color).0 > image.width() * image.height() / 2
 }
 
 /// `text` contains the characters the server is known to accept.
