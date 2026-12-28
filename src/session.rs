@@ -194,13 +194,12 @@ impl Session {
     /// Puts `text` into the clipboard and presses `keys` to paste it.
     pub async fn paste(&self, text: &str, keys: &[Key]) -> Result<()> {
         let (progress, mut steps) = mpsc::unbounded_channel();
-        let text = text.replace("\r\n", "\n");
-        self.input.send(Input::Copy(Copied { text, progress })).await.map_err(|_| closed())?;
+        self.input.send(Input::Copy(Copied { text: text.into(), progress })).await.map_err(|_| closed())?;
         match timeout(PASTE_TIMEOUT, steps.recv()).await {
             Ok(Some(())) => {}
             _ if self.is_closed() => return Err(closed()),
-            Ok(None) => bail!("nothing was pasted, because the desktop refused the text"),
-            Err(_) => bail!("nothing was pasted, because the desktop does not share its clipboard. Use type instead"),
+            Ok(None) => bail!("the desktop refused the text"),
+            Err(_) => bail!("the desktop does not share its clipboard. Use type instead"),
         }
         self.press(keys).await?;
         // VNC does not tell whether a program reads the clipboard and ends this right away.

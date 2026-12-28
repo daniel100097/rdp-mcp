@@ -26,10 +26,10 @@ const MAX_CLIPBOARD: usize = 256 * 1024;
 /// for ASCII only.
 pub fn check_clipboard(text: &str) -> Result<(), String> {
     if let Some(c) = text.chars().find(|c| !c.is_ascii()) {
-        return Err(format!("nothing was pasted, because VNC cannot paste {c:?}, only ASCII. Use type instead"));
+        return Err(format!("nothing was pasted: VNC cannot paste {c:?}, only ASCII. Use type instead"));
     }
     if text.len() > MAX_CLIPBOARD {
-        return Err(format!("nothing was pasted, because VNC can only paste {MAX_CLIPBOARD} characters at once"));
+        return Err(format!("nothing was pasted: VNC can only paste {MAX_CLIPBOARD} characters at once"));
     }
     Ok(())
 }

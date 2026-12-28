@@ -3,8 +3,7 @@
 # and for the clipboard: --device /dev/fuse
 # RDP user, RDP password, user and password are all "test".
 FROM registry.fedoraproject.org/fedora:45
-# Without FreeRDP 3.34.2, whose clipboard breaks when a text is longer than one packet (FreeRDP#14538, fixed in 3.35.0).
-RUN dnf -y install --setopt=install_weak_deps=False --exclude='freerdp-libs-3.34.2*' --exclude='libwinpr-3.34.2*' \
+RUN dnf -y install --setopt=install_weak_deps=False \
       systemd systemd-pam util-linux passwd openssl dbus-daemon gdm gnome-remote-desktop gnome-shell \
       gnome-session-wayland-session gnome-settings-daemon pipewire wireplumber \
       mesa-dri-drivers mesa-libEGL dejavu-sans-mono-fonts foot \

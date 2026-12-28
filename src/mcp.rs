@@ -20,8 +20,9 @@ use tokio::{
 };
 
 use crate::{
-    config::Desktop,
+    config::{Desktop, Protocol},
     keys::{self, Keyboard, parse_combo},
+    rdp,
     session::{self, Session},
     vnc,
 };
@@ -29,6 +30,8 @@ use crate::{
 const IDLE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// Agents give up on calls after about a minute. With a keyboard layout, each change to capitals or symbols takes 0.4 s.
 const MAX_TYPED: usize = 500;
+/// The same where text is pasted in parts, which take about 1 s each.
+const MAX_PASTED: usize = 25_000;
 
 struct Open {
     session: Session,
@@ -308,14 +311,34 @@ impl App {
     }
 
     #[tool(
-        description = "Paste text into the focused window at once, however long it is. Replaces what is in the clipboard of the desktop."
+        description = "Paste text into the focused window, much faster than typing it. Replaces what is in the clipboard of the desktop."
     )]
     async fn paste(&self, Parameters(p): Parameters<Paste>) -> Reply {
         let keys = parse_combo(&p.keys, self.keyboard().unwrap_or_default())?;
-        if self.desktop.is_vnc() {
-            vnc::check_clipboard(&p.text)?;
+        let text = p.text.replace("\r\n", "\n");
+        let parts = if self.desktop.is_vnc() {
+            vnc::check_clipboard(&text)?;
+            vec![text.as_str()]
+        } else if self.desktop.protocol == Protocol::Rdp {
+            if text.chars().count() > MAX_PASTED {
+                return Err(format!(
+                    "nothing was pasted: the text is longer than {MAX_PASTED} characters, paste it with more than one call"
+                ));
+            }
+            rdp::split(&text)
+        } else {
+            vec![text.as_str()]
+        };
+        let session = self.session().await?;
+        let mut pasted = 0;
+        for part in parts {
+            session.paste(part, &keys).await.map_err(|e| match pasted {
+                0 => format!("nothing was pasted: {e:#}"),
+                _ => format!("only the first {pasted} characters were pasted: {e:#}"),
+            })?;
+            pasted += part.chars().count();
         }
-        done(self.session().await?.paste(&p.text, &keys).await)
+        Ok("ok".into())
     }
 
     #[tool(description = "Press a key or key combination")]

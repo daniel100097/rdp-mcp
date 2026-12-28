@@ -134,19 +134,20 @@ impl Agent {
         self.call("key", json!({ "keys": "Return" })).await;
     }
 
-    /// Pastes 20000 lines into the terminal, which turns yellow if every byte arrives. `end` is at the end of each line.
-    async fn paste(&self, end: &str) {
+    /// Pastes lines into the terminal, which turns yellow if every byte arrives. `end` is at the end of each line.
+    async fn paste(&self, lines: u32, end: &str) {
         let check = format!(
-            "stty -echo; head -n 20000 > p; stty echo; [ \"$(<p)\" = \"$(seq 20000 | sed $'s/$/{}/')\" ] && printf '\\e]11;#ffff00\\a'\n",
+            "green() {{ printf '\\e]11;#00ff00\\a'; }}; stty -echo; head -n {lines} > p; stty echo; [ \"$(<p)\" = \"$(seq {lines} | sed $'s/$/{}/')\" ] && printf '\\e]11;#ffff00\\a'\n",
             escape(end)
         );
         self.call("type", json!({ "text": check })).await;
-        let text: String = (1..=20000).map(|i| format!("{i}{end}\n")).collect();
+        let text: String = (1..=lines).map(|i| format!("{i}{end}\n")).collect();
         self.call("paste", json!({ "text": text, "keys": "ctrl+shift+v" })).await;
         self.wait_for("pasting", |image| filled(image, YELLOW)).await;
 
-        // What is pasted is there before the next key.
-        self.call("paste", json!({ "text": "printf '\\e]11;#00ff00\\a'", "keys": "ctrl+shift+v" })).await;
+        // The longest text that is not split, and it is there before the next key.
+        let command = format!("{:a<795}", "green #");
+        self.call("paste", json!({ "text": command, "keys": "ctrl+shift+v" })).await;
         self.call("key", json!({ "keys": "Return" })).await;
         self.wait_for("pasting a command", |image| filled(image, GREEN)).await;
     }
@@ -236,9 +237,14 @@ async fn drive(login: Login, protocol: &str, port: &str, size: (u32, u32), text:
         let error = agent.try_call("paste", json!({ "text": "a" })).await;
         assert!(error.to_string().contains("does not share its clipboard"), "{error}");
     } else if protocol.ends_with("vnc") {
-        agent.paste("~").await; // ASCII only
+        agent.paste(20000, "~").await; // ASCII only
+    } else if gnome {
+        let error = agent.try_call("paste", json!({ "text": "a".repeat(25001) })).await;
+        assert!(error.to_string().contains("more than one call"), "{error}");
+        // In parts, which takes longer. GNOME with FreeRDP 3.34.2 turns backslashes and characters that are not ASCII into \u00e4.
+        agent.paste(2000, "~").await;
     } else {
-        agent.paste(" ä€").await;
+        agent.paste(20000, " ä€").await;
     }
 
     // Marks two terminal cells and turns blue if it is clicked, scrolled and dragged exactly there.

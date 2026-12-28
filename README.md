@@ -74,7 +74,10 @@ Special characters have to be percent-encoded, for example `%26` for `&`, `%2B` 
 - The connection opens on first use and closes after 10 minutes without a call.
 - `type` takes up to 500 characters, because longer text can take more time than agents wait for a tool. `paste` is for everything else.
 - `type` sends text and leaves it to the server to find the keys, so it does not depend on the layout. With `RDP_KEYBOARD` it presses the keys itself and refuses text with characters that the layout does not have.
-- `paste` puts text of any length into the clipboard of the desktop and presses ctrl+v, or other keys if the program needs them. Over VNC the text can only be ASCII and up to 256 KiB.
+- `paste` puts text into the clipboard of the desktop and presses ctrl+v, or other keys if the program needs them.
+  - `rdp`: up to 25000 characters. Text longer than 795 is pasted in parts, one after the other, because of [a bug](https://github.com/FreeRDP/FreeRDP/issues/14538) in FreeRDP 3.34.2, which GNOME and KDE use on Fedora 45. Each part takes about a second.
+  - `rdp-tls`: any length, at once.
+  - `vnc`: up to 256 KiB, at once, only ASCII.
 - Shortcuts use the layout of `RDP_KEYBOARD`, or US without it. RDP sessions are opened with the same.
 
 ## Fedora and other GNOME or KDE desktops
@@ -113,7 +116,7 @@ With Plasma's on-screen keyboard, which Fedora turns on, capitals and symbols ar
 
 - xrdp 0.9 (Debian 12, Ubuntu 22.04 and 24.04) cannot be used until [IronRDP#2910](https://github.com/Devolutions/IronRDP/pull/2910) is released. xrdp 0.10 works.
 - xrdp and GNOME drop typed characters that are not on the keyboard layout of the session, such as `ä` on a US layout.
-- With FreeRDP 3.34.2 on a GNOME or KDE desktop, which Fedora 45 had in December 2026, `paste` loses text longer than about 800 characters, and the clipboard stops working until the next connection. This is [a bug](https://github.com/FreeRDP/FreeRDP/issues/14538) that 3.35.0 fixes.
+- GNOME with FreeRDP 3.34.2 changes what is pasted, no matter with which client: a backslash becomes `\u005c` and `ä` becomes `\u00e4`.
 - FreeRDP's shadow server has no clipboard, so `paste` does not work there.
 - `paste` only goes to the desktop, nothing can be copied from it. No files, sound or multiple monitors.
 
