@@ -25,6 +25,8 @@ const STEP: Duration = Duration::from_millis(20);
 /// The same after ctrl, shift and the like. KDE passes them through its on-screen keyboard and back, and they get stuck
 /// if the next change comes before that is done. 100 ms were not always enough on a busy PC.
 const MODIFIER_STEP: Duration = Duration::from_millis(200);
+/// How long the desktop may take to accept text for its clipboard, and then a program to paste it.
+const PASTE_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Button {
@@ -41,13 +43,29 @@ pub enum Direction {
     Right,
 }
 
-#[derive(Clone, Copy, Debug)]
+/// Text for the clipboard of the desktop.
+#[derive(Debug)]
+pub struct Copied {
+    /// With `\n` as line break.
+    pub text: String,
+    progress: mpsc::UnboundedSender<()>,
+}
+
+impl Copied {
+    /// To be called when the text is in the clipboard and, where the protocol tells, when a program reads it.
+    pub fn progress(&self) {
+        let _ = self.progress.send(()); // fails if nobody waits anymore
+    }
+}
+
+#[derive(Debug)]
 pub enum Input {
     Move(u16, u16),
     Button(Button, bool),
     /// One notch of the mouse wheel.
     Scroll(Direction),
     Key(Key, bool),
+    Copy(Copied),
 }
 
 /// An open connection. Dropping it disconnects.
@@ -163,6 +181,35 @@ impl Session {
             self.input.send(Input::Key(key, down)).await.map_err(|_| closed())?;
             sleep(if key.is_modifier() { MODIFIER_STEP } else { STEP }).await;
         }
+        Ok(())
+    }
+
+    /// Presses a combination like ctrl+c.
+    pub async fn press(&self, keys: &[Key]) -> Result<()> {
+        self.keys(keys, true).await?;
+        let released: Vec<_> = keys.iter().rev().copied().collect();
+        self.keys(&released, false).await
+    }
+
+    /// Puts `text` into the clipboard and presses `keys` to paste it.
+    pub async fn paste(&self, text: &str, keys: &[Key]) -> Result<()> {
+        let (progress, mut steps) = mpsc::unbounded_channel();
+        let text = text.replace("\r\n", "\n");
+        self.input.send(Input::Copy(Copied { text, progress })).await.map_err(|_| closed())?;
+        match timeout(PASTE_TIMEOUT, steps.recv()).await {
+            Ok(Some(())) => {}
+            _ if self.is_closed() => return Err(closed()),
+            Ok(None) => bail!("nothing was pasted, because the desktop refused the text"),
+            Err(_) => bail!("nothing was pasted, because the desktop does not share its clipboard. Use type instead"),
+        }
+        self.press(keys).await?;
+        // VNC does not tell whether a program reads the clipboard and ends this right away.
+        if timeout(PASTE_TIMEOUT, steps.recv()).await.is_err() {
+            bail!(
+                "the text is in the clipboard, but no program pasted it. Is a text field focused, and are these the right keys for this program?"
+            )
+        }
+        sleep(MODIFIER_STEP).await; // the text has to get there before the next key, e.g. Return
         Ok(())
     }
 

@@ -19,6 +19,21 @@ use crate::{
     session::{Button, Direction, Input, Rect, paint},
 };
 
+/// TigerVNC ignores longer text, and then the previous one would be pasted.
+const MAX_CLIPBOARD: usize = 256 * 1024;
+
+/// Whether `text` can go into the clipboard. VNC only defines Latin-1 for it, but vnc-rs sends UTF-8. Both are the same
+/// for ASCII only.
+pub fn check_clipboard(text: &str) -> Result<(), String> {
+    if let Some(c) = text.chars().find(|c| !c.is_ascii()) {
+        return Err(format!("nothing was pasted, because VNC cannot paste {c:?}, only ASCII. Use type instead"));
+    }
+    if text.len() > MAX_CLIPBOARD {
+        return Err(format!("nothing was pasted, because VNC can only paste {MAX_CLIPBOARD} characters at once"));
+    }
+    Ok(())
+}
+
 pub async fn run(mut p: Desktop, frame: watch::Sender<RgbImage>, input: mpsc::Receiver<Input>) -> Result<()> {
     if !p.is_link() {
         let tcp = TcpStream::connect((p.host.as_str(), p.port())).await.context("connect")?;
@@ -140,6 +155,11 @@ async fn drive(
                         vnc.input(X11Event::KeyEvent((key.keysym(), down).into())).await?;
                         continue;
                     }
+                    Input::Copy(copied) => {
+                        vnc.input(X11Event::CopyText(copied.text.clone())).await?;
+                        copied.progress();
+                        continue;
+                    }
                     Input::Move(to_x, to_y) => {
                         (x, y) = (to_x, to_y);
                         0
@@ -171,6 +191,13 @@ async fn drive(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clipboard() {
+        assert!(check_clipboard("a\n~").is_ok());
+        assert!(check_clipboard("ä").is_err());
+        assert!(check_clipboard(&"a".repeat(MAX_CLIPBOARD + 1)).is_err());
+    }
 
     #[test]
     fn links() {

@@ -8,7 +8,7 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/* \
  && echo "en_US.UTF-8 UTF-8" > /etc/locale.gen && locale-gen
 RUN useradd -m -s /bin/bash test && echo test:test | chpasswd \
- && printf '#!/bin/sh\nexport LANG=en_US.UTF-8\nexec xterm -u8 -fa Monospace -fs 12 -geometry 400x200+0+0\n' > /home/test/.xsession \
+ && printf '#!/bin/sh\nexport LANG=en_US.UTF-8\nexec xterm -xrm "*VT100.translations: #override Ctrl Shift <Key>V: insert-selection(CLIPBOARD)" -u8 -fa Monospace -fs 12 -geometry 400x200+0+0\n' > /home/test/.xsession \
  && chmod +x /home/test/.xsession \
  && echo test | vncpasswd -f > /vncpasswd \
  && printf 'test:::%s:::\n' "$(winpr-hash3 -u test -p test -f sam 2>/dev/null | tail -1 | cut -d: -f4)" > /sam

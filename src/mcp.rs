@@ -23,6 +23,7 @@ use crate::{
     config::Desktop,
     keys::{self, Keyboard, parse_combo},
     session::{self, Session},
+    vnc,
 };
 
 const IDLE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
@@ -170,6 +171,14 @@ struct Type {
 }
 
 #[derive(Deserialize, JsonSchema)]
+struct Paste {
+    text: String,
+    /// What the focused program pastes with, e.g. "ctrl+shift+v" in most terminals or "cmd+v" on a Mac
+    #[serde(default = "ctrl_v")]
+    keys: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct PressKey {
     /// Key or combination, e.g. "Return", "ctrl+c", "alt+Tab", "super", "ctrl+alt+Delete"
     keys: String,
@@ -181,6 +190,10 @@ fn one() -> u8 {
 
 fn three() -> u8 {
     3
+}
+
+fn ctrl_v() -> String {
+    "ctrl+v".into()
 }
 
 /// Shown to the agent as a failed tool call.
@@ -279,23 +292,28 @@ impl App {
 
     #[tool(
         name = "type",
-        description = "Type text into the focused window. A line break presses Return. If capitals or symbols come out wrong, the user has to turn off KDE's on-screen keyboard or set the keyboard option of rdp-mcp."
+        description = "Type text into the focused window. A line break presses Return. Use paste for long text. If capitals or symbols come out wrong, the user has to turn off KDE's on-screen keyboard or set the keyboard option of rdp-mcp."
     )]
     async fn type_text(&self, Parameters(p): Parameters<Type>) -> Reply {
         let chords = keys::typing(&p.text, self.keyboard())?;
         done(self.session().await?.type_keys(&chords).await)
     }
 
+    #[tool(
+        description = "Paste text into the focused window at once, however long it is. Replaces what is in the clipboard of the desktop."
+    )]
+    async fn paste(&self, Parameters(p): Parameters<Paste>) -> Reply {
+        let keys = parse_combo(&p.keys, self.keyboard().unwrap_or_default())?;
+        if self.desktop.is_vnc() {
+            vnc::check_clipboard(&p.text)?;
+        }
+        done(self.session().await?.paste(&p.text, &keys).await)
+    }
+
     #[tool(description = "Press a key or key combination")]
     async fn key(&self, Parameters(p): Parameters<PressKey>) -> Reply {
-        let mut keys = parse_combo(&p.keys, self.keyboard().unwrap_or_default())?;
-        let session = self.session().await?;
-        let press = async {
-            session.keys(&keys, true).await?;
-            keys.reverse();
-            session.keys(&keys, false).await
-        };
-        done(press.await)
+        let keys = parse_combo(&p.keys, self.keyboard().unwrap_or_default())?;
+        done(self.session().await?.press(&keys).await)
     }
 
     #[tool(

@@ -22,6 +22,7 @@ use tokio::{
 };
 
 use crate::{
+    clipboard::Clipboard,
     config::{Desktop, Protocol},
     keys::Key,
     session::{Button, CONNECT_TIMEOUT, Direction, Input, Rect, paint},
@@ -55,6 +56,8 @@ pub async fn run(p: Desktop, frame: watch::Sender<RgbImage>, mut input: mpsc::Re
     let (output, mut events) = output_channel(64);
     let client = RdpClient::new(config.build()?, output).with_desktop_updates();
     let sender = client.input_sender();
+    let clipboard = Clipboard::new(sender.clone());
+    let client = client.with_cliprdr_backend_factory(Box::new(clipboard.clone()));
     // The client is not Send, so it cannot be a task on the shared runtime.
     let runtime = Builder::new_current_thread().enable_all().build()?;
     thread::spawn(move || runtime.block_on(client.run()));
@@ -86,7 +89,8 @@ pub async fn run(p: Desktop, frame: watch::Sender<RgbImage>, mut input: mpsc::Re
     let forward_input = async {
         let mut state = Database::new();
         while let Some(event) = input.recv().await {
-            let mut event = RdpInputEvent::FastPath(state.apply([operation(event)]));
+            let Some(operation) = operation(event, &clipboard) else { continue };
+            let mut event = RdpInputEvent::FastPath(state.apply([operation]));
             while let Err(TrySendError::Full(rejected)) = sender.try_send(event) {
                 event = rejected;
                 sleep(Duration::from_millis(5)).await;
@@ -107,9 +111,10 @@ impl Drop for CloseOnDrop {
     }
 }
 
-fn operation(input: Input) -> Operation {
+/// What to send as input. The clipboard has its own way to the desktop.
+fn operation(input: Input, clipboard: &Clipboard) -> Option<Operation> {
     let wheel = |is_vertical, rotation_units| Operation::WheelRotations(WheelRotations { is_vertical, rotation_units });
-    match input {
+    Some(match input {
         Input::Move(x, y) => Operation::MouseMove(MousePosition { x, y }),
         Input::Button(button, down) => {
             let button = match button {
@@ -127,5 +132,9 @@ fn operation(input: Input) -> Operation {
         Input::Key(Key::Char(c), false) => Operation::UnicodeKeyReleased(c),
         Input::Key(Key::Physical { scancode, .. }, true) => Operation::KeyPressed(Scancode::from_u16(scancode)),
         Input::Key(Key::Physical { scancode, .. }, false) => Operation::KeyReleased(Scancode::from_u16(scancode)),
-    }
+        Input::Copy(copied) => {
+            clipboard.set(copied);
+            return None;
+        }
+    })
 }
