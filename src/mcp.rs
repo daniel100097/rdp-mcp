@@ -27,6 +27,8 @@ use crate::{
 };
 
 const IDLE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// Agents give up on calls after about a minute. With a keyboard layout, each change to capitals or symbols takes 0.4 s.
+const MAX_TYPED: usize = 500;
 
 struct Open {
     session: Session,
@@ -167,6 +169,7 @@ struct Scroll {
 
 #[derive(Deserialize, JsonSchema)]
 struct Type {
+    #[schemars(length(max = MAX_TYPED))]
     text: String,
 }
 
@@ -292,9 +295,14 @@ impl App {
 
     #[tool(
         name = "type",
-        description = "Type text into the focused window. A line break presses Return. Use paste for long text. If capitals or symbols come out wrong, the user has to turn off KDE's on-screen keyboard or set the keyboard option of rdp-mcp."
+        description = "Type text into the focused window. A line break presses Return. Only for up to 500 characters, use paste for more. If capitals or symbols come out wrong, the user has to turn off KDE's on-screen keyboard or set the keyboard option of rdp-mcp."
     )]
     async fn type_text(&self, Parameters(p): Parameters<Type>) -> Reply {
+        if p.text.chars().count() > MAX_TYPED {
+            return Err(format!(
+                "nothing was typed, because the text is longer than {MAX_TYPED} characters. Use paste, or type it in parts if that does not work"
+            ));
+        }
         let chords = keys::typing(&p.text, self.keyboard())?;
         done(self.session().await?.type_keys(&chords).await)
     }

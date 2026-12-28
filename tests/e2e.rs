@@ -229,6 +229,9 @@ async fn drive(login: Login, protocol: &str, port: &str, size: (u32, u32), text:
     agent.call("type", json!({ "text": check })).await;
     agent.wait_for("typing", |image| filled(image, GREEN)).await;
 
+    let error = agent.try_call("type", json!({ "text": "ä".repeat(501) })).await;
+    assert!(error.to_string().contains("Use paste"), "{error}");
+
     if port == SHADOW {
         let error = agent.try_call("paste", json!({ "text": "a" })).await;
         assert!(error.to_string().contains("does not share its clipboard"), "{error}");

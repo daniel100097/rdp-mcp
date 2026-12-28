@@ -72,6 +72,7 @@ Special characters have to be percent-encoded, for example `%26` for `&`, `%2B` 
 - Coordinates are pixels of the screenshot, whose size comes with every image. Desktops larger than 1280 pixels are scaled down, because models scale bigger images themselves and then click in the wrong place. The server converts the coordinates back.
 - `zoom` shows a part of the screen enlarged and in the full resolution of the desktop, for small text.
 - The connection opens on first use and closes after 10 minutes without a call.
+- `type` takes up to 500 characters, because longer text can take more time than agents wait for a tool. `paste` is for everything else.
 - `type` sends text and leaves it to the server to find the keys, so it does not depend on the layout. With `RDP_KEYBOARD` it presses the keys itself and refuses text with characters that the layout does not have.
 - `paste` puts text of any length into the clipboard of the desktop and presses ctrl+v, or other keys if the program needs them. Over VNC the text can only be ASCII and up to 256 KiB.
 - Shortcuts use the layout of `RDP_KEYBOARD`, or US without it. RDP sessions are opened with the same.
