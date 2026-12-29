@@ -1,6 +1,6 @@
 [package]
 name = "rdp-mcp"
-version = "0.4.0"
+version = "0.4.1"
 edition = "2024"
 description = "MCP server that lets an agent see and control RDP and VNC desktops"
 repository = "https://github.com/daniel100097/rdp-mcp"
