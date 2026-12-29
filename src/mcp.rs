@@ -23,11 +23,11 @@ use crate::{
     config::{Desktop, Protocol},
     keys::{self, Keyboard, parse_combo},
     rdp,
-    session::{self, Session},
+    session::{self, Session, whole},
     vnc,
 };
 
-const IDLE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+const IDLE_TIMEOUT: Duration = Duration::from_mins(10);
 /// Agents give up on calls after about a minute. With a keyboard layout, each change to capitals or symbols takes 0.4 s.
 const MAX_TYPED: usize = 500;
 /// The same where text is pasted in parts, which take about 1 s each.
@@ -66,21 +66,17 @@ impl App {
     /// The open session, connecting if there is none.
     async fn session(&self) -> Result<MappedMutexGuard<'_, Session>, String> {
         let mut open = self.open.lock().await;
-        if open.as_ref().is_none_or(|open| open.session.is_closed()) {
-            *open = None;
+        let session = if let Some(session) = open.take().map(|open| open.session).filter(|s| !s.is_closed()) {
+            session
+        } else {
             let host = self.desktop.name();
             tracing::info!(host, "connecting");
-            let session = Session::open(self.desktop.clone()).await.map_err(|e| {
+            Session::open(self.desktop.clone()).await.map_err(|e| {
                 tracing::warn!(host, "connection failed: {e:#}");
                 format!("cannot connect to {host}: {e:#}")
-            })?;
-            *open = Some(Open { session, last_used: Instant::now() });
-        }
-        Ok(MutexGuard::map(open, |open| {
-            let open = open.as_mut().expect("opened above");
-            open.last_used = Instant::now();
-            &mut open.session
-        }))
+            })?
+        };
+        Ok(MutexGuard::map(open, |open| &mut open.insert(Open { session, last_used: Instant::now() }).session))
     }
 }
 
@@ -190,11 +186,11 @@ struct PressKey {
     keys: String,
 }
 
-fn one() -> u8 {
+const fn one() -> u8 {
     1
 }
 
-fn three() -> u8 {
+const fn three() -> u8 {
     3
 }
 
@@ -267,9 +263,11 @@ impl App {
             session.move_to(p.from_x, p.from_y).await?;
             session.button(p.button.into(), true).await?;
             // Programs only start a drag once they see the mouse move.
-            const STEPS: u32 = 10;
-            for i in 1..=STEPS {
-                let between = |from: u32, to: u32| (from * (STEPS - i) + to * i) / STEPS;
+            for step in 1..=10 {
+                let between = |from, to| {
+                    let (from, to) = (f64::from(from), f64::from(to));
+                    whole((to - from).mul_add(f64::from(step) / 10.0, from))
+                };
                 session.move_to(between(p.from_x, p.to_x), between(p.from_y, p.to_y)).await?;
             }
             session.button(p.button.into(), false).await
@@ -336,7 +334,7 @@ impl App {
                 0 => format!("nothing was pasted: {e:#}"),
                 _ => format!("only the first {pasted} characters were pasted: {e:#}"),
             })?;
-            pasted += part.chars().count();
+            pasted = part.chars().count().saturating_add(pasted);
         }
         Ok("ok".into())
     }
@@ -356,6 +354,7 @@ impl App {
     }
 }
 
+#[expect(clippy::unused_async_trait_impl, reason = "comes from the macro")]
 #[tool_handler(
     name = "rdp-mcp",
     instructions = "See and control a remote desktop. Take a screenshot before you act and again afterwards to check the result."

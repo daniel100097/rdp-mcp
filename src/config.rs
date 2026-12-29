@@ -65,7 +65,10 @@ impl Desktop {
         if !self.is_link() {
             return self.host.clone();
         }
-        Url::parse(&self.host).ok().and_then(|link| Some(link.host_str()?.to_owned())).unwrap_or("the link".into())
+        Url::parse(&self.host)
+            .ok()
+            .and_then(|link| Some(link.host_str()?.to_owned()))
+            .unwrap_or_else(|| "the link".into())
     }
 
     pub fn port(&self) -> u16 {
@@ -82,6 +85,7 @@ pub struct Args {
     config: Option<PathBuf>,
     /// Use HTTP instead of stdio, e.g. 127.0.0.1:8080. The options below then come from the URL:
     /// http://127.0.0.1:8080/mcp?host=...&username=...&password=...
+    #[expect(clippy::doc_markdown, reason = "--help shows the link as it is here")]
     #[arg(long, env = "RDP_LISTEN", conflicts_with = "Desktop", verbatim_doc_comment)]
     pub listen: Option<String>,
     #[command(flatten)]

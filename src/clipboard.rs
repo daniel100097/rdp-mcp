@@ -1,6 +1,6 @@
 //! The clipboard of an RDP session. It only offers text to the desktop and ignores what is copied there.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ironrdp::{
     client::rdp::{CliprdrBackendFactory, RdpInputSender},
@@ -38,11 +38,15 @@ impl Clipboard {
 
     /// Replaces the text. The desktop hears about it now, or once its clipboard is ready.
     pub fn set(&self, copied: Copied) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state();
         state.copied = Some(copied);
         if state.ready {
             self.offer();
         }
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Tells the desktop that there is text. It asks for the text itself when a program pastes.
@@ -58,7 +62,7 @@ impl Clipboard {
 impl CliprdrBackendFactory for Clipboard {
     /// Called for every connection. GNOME needs more than one to open a session.
     fn build_cliprdr_backend(&self) -> Box<dyn CliprdrBackend> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state();
         (state.ready, state.crlf) = (false, false);
         Box::new(self.clone())
     }
@@ -67,7 +71,7 @@ impl CliprdrBackendFactory for Clipboard {
 impl_as_any!(Clipboard);
 
 impl CliprdrBackend for Clipboard {
-    fn temporary_directory(&self) -> &str {
+    fn temporary_directory(&self) -> &'static str {
         ""
     }
 
@@ -78,7 +82,7 @@ impl CliprdrBackend for Clipboard {
     /// Windows needs its own line breaks and GNOME converts them. xrdp and KDE do not, so programs would see two of them.
     /// Nothing tells what the desktop is, but only the first two can lock the clipboard.
     fn on_process_negotiated_capabilities(&mut self, both: ClipboardGeneralCapabilityFlags) {
-        self.state.lock().unwrap().crlf = both.contains(ClipboardGeneralCapabilityFlags::CAN_LOCK_CLIPDATA);
+        self.state().crlf = both.contains(ClipboardGeneralCapabilityFlags::CAN_LOCK_CLIPDATA);
     }
 
     /// The desktop waits for a first offer, even if there is nothing to offer.
@@ -87,7 +91,7 @@ impl CliprdrBackend for Clipboard {
     }
 
     fn on_format_list_response(&mut self, ok: bool) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state();
         if !state.ready {
             state.ready = true;
             if state.copied.is_some() {
@@ -101,15 +105,12 @@ impl CliprdrBackend for Clipboard {
     }
 
     fn on_format_data_request(&mut self, request: FormatDataRequest) {
-        let state = self.state.lock().unwrap();
+        let state = self.state();
         let copied = state.copied.as_ref().filter(|_| request.format == ClipboardFormatId::CF_UNICODETEXT);
-        self.send(ClipboardMessage::SendFormatData(match copied {
-            Some(copied) => FormatDataResponse::new_unicode_string(&match state.crlf {
-                true => copied.text.replace('\n', "\r\n"),
-                false => copied.text.clone(),
-            }),
-            None => FormatDataResponse::new_error(),
-        }));
+        let line_break = if state.crlf { "\r\n" } else { "\n" };
+        self.send(ClipboardMessage::SendFormatData(copied.map_or_else(FormatDataResponse::new_error, |copied| {
+            FormatDataResponse::new_unicode_string(&copied.text.replace('\n', line_break))
+        })));
         copied.into_iter().for_each(Copied::progress);
     }
 
